@@ -35,6 +35,12 @@ def start_tool_run(tool: str, params: Dict[str, Any], engine_fn: Callable) -> Di
         params.setdefault("ref_dir", ref_dirs.get("securitized", ""))
     elif tool == "munis":
         params.setdefault("ref_dir", ref_dirs.get("munis", ""))
+    elif tool == "lgim":
+        params.setdefault("ref_dir", ref_dirs.get("lgim", ""))
+        # Assigned, not defaulted: the deal store is per environment (§22.8), and a
+        # client-sent env_name would let a deal from one environment be "updated"
+        # against the active environment's host.
+        params["env_name"] = envs.get("active", "")
 
     # Email config (recipient / save-copy dir) lives top-level in
     # environments.json and is injected server-side, so the frontend only sends

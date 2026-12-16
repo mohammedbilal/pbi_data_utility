@@ -4697,7 +4697,7 @@ It uses a single `/gwf/`, like TIG Orders (§16.1), and is built with `engines/u
 
 **Proposed:** the token goes in a `SESSION_AUTH_TOKEN` header, as on the Bonds POST
 (`bonds_engine.py`, the `headers` dict). The first live call confirms it, since a wrong header
-fails loudly.
+fails loudly. *(Built this way in S4, §22.4.3; still unconfirmed live until S6.)*
 
 **Its role, after R1 and S2:** it is **never needed to send** anything (§22.3). It is a
 read-only view. It shows the platform's **stage** for each tranche of a tool-created deal, so the
@@ -4745,6 +4745,75 @@ Classification fields, `CNTRY_OF_DOMICILE`, `CNTRY_OF_INCORPORATION`, `ERISA`,
 `INFLATION_LINKED_INDICATOR`, `REFIX_FREQ`, `RESET_IDX`, `RTG_FITCH`, `RTG_MDY_ISSUER`,
 `RTG_MOODY`, `RTG_SP`, `FINAL_GUIDANCE`, `REVISED_GUIDANCE`, `SEC_REGISTERED_SECURITY`,
 `REG_RIGHTS`, `NACE_CLASS_NAME`. This drives §22.8.
+
+#### 22.4.3 Lookup client and backend routes — **Decided** (built in S4, 2026-12-16)
+
+The code is `backend/engines/lgim_lookup.py` and `backend/routers/lgim.py`. The check is
+`tests/test_lgim_lookup.py`, against `tests/fixtures/lgim_lookup_response.json` (a byte copy of
+`master/sample_response.json`).
+
+**Request.** `GET {host}/gwf/REQ_DEAL_INFORMATION?REQUEST.ISSUER_NAME=<name>`, built with
+`join_url`. The name is percent-encoded by hand (`%20`, not `+`), so a `+` can't be read
+literally. The token goes in a `SESSION_AUTH_TOKEN` header (§22.4.1's proposal) after
+`/sm/event-login-auth` as `credentials.lgim`. **Both are first confirmed live in S6.**
+
+**Stage.** The (deal status, book status) pair maps to one of the 8 stages through a map
+derived from `lgim_engine.STATUS_TABLE`, so it is never a second table. An unknown pair gives
+stage `None` plus a warning.
+
+**Matching platform tranches to stored ones.** This deviates from the slice plan's "display name /
+currency / tenor", for two reasons. The response carries each security's `FIGI`, which is exact
+identity. `TRANCHE_DISPLAY_NAME` (`<ISSUER> <CCY> <TENOR> <COUPON TYPE>`) is built by the
+platform from fields already compared, so it adds nothing. The rule:
+
+1. **FIGI.** A platform security FIGI equals one this tranche sent: the flat `FIGI` or a
+   `SEC_*_FIGI`. A FIGI that appears on two platform tranches is *not matched*, and that tranche
+   is not re-tried in step 2.
+2. **Currency + tenor**, for tranches step 1 left unmatched, and only **inside our deal**:
+   - the platform deal(s) that step 1 matched; or
+   - when step 1 matched nothing, the reply's only deal, **provided it carries no FIGIs at all**.
+
+   An only deal whose FIGIs are all foreign belongs to someone else, since the Bonds pools share
+   issuers (§22.4.2). With several deals and no FIGI hit there is no telling which deal is ours.
+   In both cases nothing is guessed. Within scope the rule needs exactly one unclaimed tranche with
+   the pair; more than one is *ambiguous* and not matched. Tenors are distinct within a tool-made
+   deal (`random.sample`), and `5Y` = `5.0Y`.
+
+A stored tranche with no match is reported as *not found on the platform*. Platform tranches
+that match nothing are returned separately and never attributed. **If S6 shows the platform does
+not echo the sent FIGIs, step 2's single-deal branch is what still works. Revisit the rule then.**
+
+**Failures never read as "no deals".** These all fail the lookup:
+
+- an `ERROR` entry, or `MESSAGE_TYPE: EVENT_NACK` (the handler can send it with a 200, as
+  `_post` knows);
+- a reply with no `REPLY`;
+- a malformed item.
+
+**Routes** (`/api/lgim`):
+
+| Route | What |
+|---|---|
+| `POST /run`, `GET /stream/{id}`, `POST /stop/{id}`, `GET /status/{id}` | Insert and update by `action`, through `_shared` like every tool |
+| `GET /deals` | `{env, deals}`: the store filtered to the **active** environment, no payloads. Each deal has `transition_warnings` (target → message or `null`), judged by `lgim_engine.deal_warning`, as the engine will judge it |
+| `GET /statuses` | `statuses[]` (status, position, stage, deal status, book status) and `warnings[current][target]`, the full 13 × 13 rule |
+| `GET /lookup/{store_id}` | Plain REST. Returns per-tranche stored status and stage, `matched_by`, the platform's ids, statuses and stage, `effective_status` (§22.8), plus `unmatched_platform_tranches`, `warnings`, `deals_found` and `transition_warnings` against the effective statuses |
+
+The UI shows these warnings as served and **never re-implements the rule**.
+
+`/lookup` refusals:
+
+| Code | When |
+|---|---|
+| 404 | unknown id |
+| 409 | the deal's environment is not the active one |
+| 400 | a dry-run deal; a missing or invalid `host_name`; a missing `lgim` username or password |
+| 502 | anything upstream: auth refused, connection, HTTP ≥ 400, NACK, bad shape |
+| 500 | a corrupt store (`/deals` too), with the store's own message |
+
+`_shared.py` injects `ref_dir` (`reference_dirs.lgim`). It **assigns** `env_name` from the active
+environment rather than defaulting it: a client-sent `env_name` would otherwise let a deal from
+one environment be updated against another environment's host.
 
 ### 22.5 Fields
 
@@ -5300,6 +5369,20 @@ AMT_OUTSTANDING; BICS_LEVEL_1_SECTOR_NAME / _CODE; BICS_LEVEL_2_INDUSTRY_GROUP_N
   payload per tranche, the last-sent status and the sent-status history.
 - **The lookup is the platform's view.** When it is fetched, the UI shows the platform's stage next
   to the stored status. If they disagree, the warning (R5) uses the later of the two.
+  **Decided — S4 build (2026-12-16), `lgim_lookup.effective_status`:**
+  - The lookup gives a stage, not a position (§22.2). So a platform that is **ahead** stands for
+    the **first status of its stage**: a target below it is certainly backward.
+  - When every tranche agrees, that first status itself warns as a re-send. A target later in
+    the same stage can't be judged and doesn't warn.
+  - A platform that is behind, or at the same stage, leaves the stored status; the store knows
+    the position.
+  - An unmatched tranche keeps its stored status.
+  - The deal-level warning is then `deal_warning` over the effective statuses, the same per-tranche
+    rule as a mixed deal. So when the tranches' effective statuses differ, re-sending the
+    platform-derived status does **not** warn.
+  - Known imprecision (S4 review, declined): when the platform is ahead, a warning on that first
+    status is *worded* as a re-send even if the app is further on within the stage. The UI shows
+    the platform stage next to it.
 - `EXPECTED_PRICING_DATE` is set once at insert and stored, so every update re-sends the same value
   (S7).
 
@@ -5315,6 +5398,12 @@ AMT_OUTSTANDING; BICS_LEVEL_1_SECTOR_NAME / _CODE; BICS_LEVEL_2_INDUSTRY_GROUP_N
     and `payload` is the last full payload sent.
 - **Writes are atomic.** The file is written to a temp file in the same folder, `fsync`ed, then
   `os.replace`d. Leftover `.lgim_deals.*.tmp` files are ignored in all three ignore files.
+  **The rename retries** (added 2026-12-16, after S4):
+  - On Windows, a rename over a file that a scanner or indexer briefly holds fails with
+    `PermissionError` (WinError 5).
+  - `_replace` retries after 0.05 / 0.1 / 0.2 / 0.4 / 0.8 s, about 1.5 s in all, then tries once
+    more and lets that error propagate.
+  - Only `PermissionError` is retried.
 - **A corrupt or mis-shaped store raises; it is never read as empty.** Unlike history, this store
   can't afford to lose a deal, and reading garbage as `{}` would let the next write wipe every
   deal. A live run then fails before it authenticates. A dry-run insert warns and carries on
@@ -5376,6 +5465,16 @@ The LGIM host is a **separate environment** in `environments.json`, created by t
 (Q6). A new credential set **`lgim`** holds `TRPUser`. The tab reads the active environment like
 every other tab, so the user picks the LGIM environment in the header. The deal store records the
 environment, so deals from another environment are not offered. Passwords stay out of git (§4.2.1).
+
+**Built (S4, 2026-12-16):**
+
+- `credentials.lgim = {username: "TRPUser", password: ""}` is in `config_manager._defaults()` and
+  in **every** environment of `environments.example.json`. That keeps the shape uniform, like
+  `tig_orders`.
+- An `environments.json` seeded earlier does not gain the set, because seeding only runs on first
+  start. Until S5 adds the Settings group, add it to `environments.json` by hand. The engine and
+  the lookup both say so.
+- The router assigns `env_name` from the active environment (§22.4.3).
 
 ### 22.11 Findings to carry into the build
 

@@ -3734,6 +3734,207 @@ change. `bonds_engine.py` is untouched.*
   fields vary by status.
 - **Pre-existing, unchanged:** `test_abs_slice2` (`ASSET_TYPE`) and flaky `test_munis`.
 
+## Changes — 2026-12-16 (S4) — LGIM build slice S4: lookup client + backend wiring
+
+*The backend now serves LGIM end to end: runs, the deal list, the status table and the lookup.
+No JSX changed. `bonds_engine.py` is untouched, and the Bonds branch of `_shared.py` is byte-identical.*
+
+**Files**
+
+- New: `backend/engines/lgim_lookup.py`:
+  - `stage_for`, with `STAGE_BY_PAIR` derived from `STATUS_TABLE`;
+  - `parse_response`, which returns `(deal ids, platform tranches)`;
+  - `match`, `effective_status`, `fetch` (the one HTTP call) and `lookup`;
+  - `LookupFailed(msg, status)`, which carries the HTTP code.
+- New: `backend/routers/lgim.py`: `/run`, `/stream`, `/stop` and `/status` through `_shared`, plus
+  `GET /deals`, `GET /statuses` and `GET /lookup/{store_id}`.
+- `backend/main.py` mounts the router at `/api/lgim`.
+- `backend/routers/_shared.py`: an `lgim` branch. It defaults `ref_dir` from `reference_dirs.lgim`
+  and **assigns** `env_name`. This closes S3's "S4 (must)" item.
+- `backend/engines/lgim_engine.py`: `deal_warning(statuses, target)` is lifted out of `_update`
+  unchanged, so `/deals` and `/lookup` judge a deal exactly as the engine does. `_update` calls
+  it, and `test_lgim_update.py` (169-pair matrix, mixed-deal cases) still passes.
+- `backend/config_manager.py` (`_defaults`) and `backend/environments.example.json` (every
+  environment): `credentials.lgim = {TRPUser, ""}`. The example diff is 24 added lines; a JSON
+  round trip was verified byte-identical first.
+- New: `backend/tests/fixtures/lgim_lookup_response.json`, a byte copy of
+  `master/sample_response.json`.
+- New: `backend/tests/test_lgim_lookup.py`.
+- `master/spec.md`: new **§22.4.3**, a note on §22.4.1, an *S4 build* block in §22.8, and a
+  *Built* block in §22.10.
+
+**Decisions.** All are recorded in spec §22.4.3, §22.8 and §22.10:
+
+- **Matching** is by FIGI first, then currency + tenor, the fallback only inside our deal.
+- **Effective status:** when the platform is ahead, it stands for the first status of its stage.
+- **Routes** serve the warnings precomputed, so S5 never re-implements the rule:
+  - `/statuses` serves the 13 × 13 matrix;
+  - `/deals` and `/lookup` serve a per-deal map of target → warning.
+- **`/lookup` HTTP codes:**
+  - 404 for an unknown id;
+  - 409 for another environment;
+  - 400 for a dry-run deal or a configuration gap;
+  - 502 for anything upstream;
+  - 500 for a corrupt store.
+- **Request encoding:** the issuer name is `%20`-encoded.
+- **`env_name`** is assigned, not defaulted.
+
+**Deviations from the slice plan**
+
+- **Matching key.** The plan says display name / currency / tenor. The build uses FIGI, then
+  currency + tenor, and **not display name**. The reply carries each security's FIGI (exact
+  identity), and the display name is composed of fields already compared. See §22.4.3.
+- **Extra change to an S3 file:** the `deal_warning` refactor in `lgim_engine.py`, so the rule
+  has one home. This is a pure extraction.
+- **Extra response fields:** `transition_warnings` on `/deals` and `/lookup`, and
+  `unmatched_platform_tranches` / `deals_found` on `/lookup`.
+
+**Verification**
+
+- `tests/test_lgim_lookup.py` passes (5 groups). It checks:
+  - the fixture parses to **stage 3**: one deal, one tranche, FIGI `BBGVI70MXOW7`, EUR 5Y;
+  - all **8** hand-written `(deal, book)` pairs map to their stage. 5 unknown pairs, including
+    `None`, map to `None`. The engine table yields exactly 8 distinct pairs;
+  - 7 failure replies raise instead of reading as "no deals":
+    - `ERROR`;
+    - `EVENT_NACK`, with and without an empty `ERROR[]`;
+    - no `REPLY`;
+    - three malformed shapes;
+    - a non-object;
+  - a deal with no tranches is still counted;
+  - `effective_status` over 6 cases: ahead, same stage, behind, none;
+  - matching:
+    - FIGI beats a same-currency+tenor tranche in another deal;
+    - the fallback stays inside our deal;
+    - a single FIGI-less deal falls back, but a single foreign-FIGI deal does not;
+    - several deals with no FIGI hit guess nothing;
+    - a FIGI on two tranches is not matched and not re-tried;
+    - an ambiguous currency + tenor is not matched;
+    - `5.0Y` = `5Y`;
+  - **routes, through `fastapi.testclient`**, with temp `environments.json` and store and a stub
+    network:
+    - `/statuses` order and the 13 × 13 spot checks;
+    - a dry-run insert, where a client-sent `env_name: "Other"` is **overridden** by the active
+      environment;
+    - `/deals`: no payloads, and `transition_warnings` for TALK;
+    - an update through `/run` lands on both tranches;
+    - `/lookup` answers 404 / 400 (dry run);
+    - a **live** insert and its lookup:
+      - the URL is `/gwf/REQ_DEAL_INFORMATION?REQUEST.ISSUER_NAME=` with `%`-encoding and no
+        `+`;
+      - the token is in `SESSION_AUTH_TOKEN`;
+      - T1 matches by FIGI, with stage 4, stored stage 3 and effective `GUIDANCE`;
+      - T2 is not found;
+      - a foreign tranche with an unknown pair is reported, unattributed, with stage `None`;
+      - the warnings are as §22.8 states;
+    - a 200 `EVENT_NACK` gives 502;
+    - a missing credential set, a blank password and an `ftp://` host each give 400;
+    - another active environment gives 409 and an empty `/deals`;
+    - a corrupt store gives 500 with its message.
+- **Mutation checks** — the test fails when:
+  - `FIRST_OF_STAGE` is wrong;
+  - a stage pair is wrong;
+  - `env_name` is `setdefault`ed instead of assigned;
+  - the FIGI-ambiguous skip is removed;
+  - the foreign-FIGI single-deal guard is removed.
+
+  Each file was restored afterwards and the restore verified.
+- **Every backend test**, after the round-2 fixes: 9 of 10 pass. `test_abs_slice2` is the
+  pre-existing `KeyError: 'ASSET_TYPE'`. `test_munis` passed on this run; it is still flaky
+  (2 of 5 earlier).
+- `python -c "import main"` is OK, and the 7 `/api/lgim/*` paths appear in the OpenAPI schema.
+  No JSX changed, so there was no `npm run build`.
+
+**Code review**
+
+- **Round 1** (`high`), 9 findings, 7 fixed:
+  - **important:** the currency + tenor fallback could pair with another deal's tranche. It is
+    now scoped to our deal;
+  - **important:** a 200 `EVENT_NACK` read as "no deals";
+  - **important:** an unexpected reply shape gave a bare 500. It is now 502 with the message;
+  - the `effective_status` docstring overstated the partial-match case. The docstring was
+    corrected and the gap recorded in §22.8;
+  - the 400 pointed to a Settings field that doesn't exist until S5;
+  - an invalid host came back as 502; it is now 400;
+  - `deals_found` / "no deals" were counted from tranches, not `DEALS`;
+  - the spec section was missing (step 6).
+- **Round 2** (`high`), 7 findings, 4 fixed:
+  - **important:** a single deal whose FIGIs are all foreign was still matched by currency +
+    tenor;
+  - a FIGI-ambiguous tranche said "not matched" but could be matched by the fallback;
+  - a blank `lgim` password gave 502 instead of 400;
+  - an `EVENT_NACK` with an empty `ERROR[]` gave a blank message.
+
+  Step 4 was then re-run, and review stopped per protocol.
+- **Declined:**
+  - *Inject `bonds_ref_dir` from `reference_dirs.bonds`* (both rounds). S2 pinned LGIM's Bonds
+    CSVs to `backend/reference/bonds` on purpose. The slice names only `ref_dir` / `env_name`, and
+    `_defaults()`' Bonds dir is a legacy absolute path that may not exist. Changing which CSVs
+    feed generation is a generation decision, not wiring. Recorded as an open item.
+  - *A lookup-derived warning is worded "re-send" when it may really be backward* (round 2). The
+    warn/no-warn decision is correct; only the engine-shared text is imprecise, and the UI shows
+    the platform stage next to it. Recorded in §22.8.
+  - *Auth 401/403 → 400* (round 1, part of the host finding). An upstream refusal stays 502, with
+    the message `Auth failed (HTTP 401)`.
+
+**Open items**
+
+- ~~**S3 store, found in S4 verification:** `lgim_store._save`'s `os.replace` sometimes fails on
+  Windows with `[WinError 5] Access is denied`.~~ **Fixed** the same day, as a separate change:
+  see *"LGIM deal store: retry the rename"* below.
+- **S4 smoke-run residue:** a dev smoke run wrote one dry-run deal (`97c20d3b`, environment `""`)
+  to the real `backend/lgim_deals.json`, which is git-ignored. No environment lists it, but the
+  file can be deleted.
+- **`bonds_ref_dir`:** decide whether LGIM should follow `reference_dirs.bonds` (declined above).
+- **S5:**
+  - the Settings *LGIM credentials* group;
+  - an `environments.json` seeded before S4 has no `credentials.lgim`;
+  - the tab must consume `transition_warnings` / `/statuses` as served.
+- **S6:**
+  - confirm the `SESSION_AUTH_TOKEN` header and `%20` encoding on the lookup;
+  - confirm that the platform echoes the sent FIGIs (§22.4.3's matching depends on it).
+- **Pre-existing, unchanged:** `test_abs_slice2` (`ASSET_TYPE`) and flaky `test_munis`.
+
+## Changes — 2026-12-16 — LGIM deal store: retry the rename (fix found in S4)
+
+*A fix to S3's store, made at the user's request after S4. It is not part of a slice. No
+behaviour changes except that a brief Windows file lock no longer loses a store write.*
+
+**Problem.** `lgim_store._save` writes a temp file and then `os.replace`s it over
+`lgim_deals.json`.
+- On Windows the rename sometimes fails with `[WinError 5] Access is denied`. The likely cause is
+  a scanner or indexer holding the just-written file for a moment.
+- `test_lgim.py` failed about 1 run in 7–10 on it. It reproduced on a clean `HEAD` worktree
+  (2 of 20 runs), so it predates S4.
+- In a live insert or update, the tranche has already been ACKed when the write fails. The
+  platform then holds a tranche the store has no record of, so the tool can't update it. The
+  engine logs it as an error and lists the key, so it was never silent.
+
+**Fix.** `lgim_store._replace`:
+- On `PermissionError` it retries after `REPLACE_RETRY_WAITS` = 0.05 / 0.1 / 0.2 / 0.4 / 0.8 s,
+  about 1.5 s in all.
+- It then makes a final try whose error propagates unchanged, so a lasting lock still fails the
+  way it did before.
+- Other errors are not retried.
+
+The spec §22.8 *"Writes are atomic"* bullet records this.
+
+**Verification**
+- New `test_replace_retry` in `tests/test_lgim_update.py`. It simulates the lock, since the real
+  one is too rare to hit on demand:
+  - locked for 3 tries: a 2-tranche insert stores both tranches with no error;
+  - locked for good: exactly 6 tries, then the error is reported, the store is unchanged, and no
+    temp file is left behind.
+- Mutation check: replacing `_replace` with a bare `os.replace` fails the new test 3 ways. The
+  file was restored afterwards and the restore verified.
+- `test_lgim.py` run **30 times: 0 failures**, against about 1 in 7–10 before.
+- Every backend test passes except `test_abs_slice2` (the pre-existing `ASSET_TYPE`). That test
+  exited 0 once in this session and crashed on 3 of 3 re-runs: it is draw-dependent, not fixed.
+- `python -c "import main"` is OK.
+
+**Files:** `backend/lgim_store.py`, `backend/tests/test_lgim_update.py`, `master/spec.md` (§22.8),
+`master/implementation.md`.
+
 ## LGIM build — slices S1–S7 (planned 2026-12-16)
 
 The LGIM tab (spec §22) is built in **seven slices, one fresh chat per slice**. The user opens a
@@ -3751,7 +3952,7 @@ code — never in chat history.
 | S1 | Reference data | — | Done | 2026-12-16 |
 | S2 | Insert engine (dry run) | S1 | Done | 2026-12-16 |
 | S3 | Deal store + update engine (dry run) | S2 | Done | 2026-12-16 |
-| S4 | Lookup client + backend wiring | S3 | Not started | |
+| S4 | Lookup client + backend wiring | S3 | Done | 2026-12-16 |
 | S5 | Frontend tab | S4 | Not started | |
 | S6 | Live verification + close-out | S5, **user**: LGIM host + `TRPUser` password in Settings | Not started | |
 | S7 | Per-stage data (the §22.7 matrix) | S3, **user**: §22.7 research run and reviewed (R10) | Not started | |

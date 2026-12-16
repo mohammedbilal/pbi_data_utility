@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 
 from routers import (bonds, loans, interest, config_router, history_router,
                      csv_upload, tig_orders, compare_router, securitized,
-                     munis)
+                     munis, lgim)
 
 app = FastAPI(title="PBI Test Utility", version="1.0.0")
 
@@ -23,6 +23,7 @@ app.include_router(loans.router,        prefix="/api/loans",    tags=["loans"])
 app.include_router(interest.router,     prefix="/api/interest", tags=["interest"])
 app.include_router(securitized.router,  prefix="/api/securitized", tags=["securitized"])
 app.include_router(munis.router,        prefix="/api/munis",    tags=["munis"])
+app.include_router(lgim.router,         prefix="/api/lgim",     tags=["lgim"])
 app.include_router(config_router.router, prefix="/api/config",  tags=["config"])
 app.include_router(history_router.router, prefix="/api/history",    tags=["history"])
 app.include_router(csv_upload.router,    prefix="/api/csv_upload",  tags=["csv_upload"])

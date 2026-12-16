@@ -83,6 +83,23 @@ def transition_warning(current: Optional[str], target: str) -> Optional[str]:
                 f"(sent anyway)")
     return None
 
+
+def deal_warning(statuses: List[str], target: str) -> Optional[str]:
+    """The §22.2 rule for a whole deal, one current status per tranche (R4).
+
+    One status per deal — but a NACK or Stop mid-run leaves tranches apart. Then the
+    move is judged per tranche: backward if *any* tranche would go back (judged from
+    the most advanced), and a "re-send" only if *every* tranche is already there.
+    Re-sending the target to the tranches that missed it is a forward move. The engine
+    logs this; the router serves it, so the rule is never re-implemented in JSX."""
+    if not statuses:
+        return None
+    hi = max(statuses, key=lambda st: POSITION.get(st, 0))
+    if len(set(statuses)) > 1:
+        return (transition_warning(hi, target)
+                if POSITION[target] < POSITION.get(hi, 0) else None)
+    return transition_warning(hi, target)
+
 REGISTRATION_TYPES = ["144A", "Reg S", "144A/Reg S"]
 COUPON_TYPES = ["Fixed", "Float", "Prelim", "Mixed"]
 
@@ -711,19 +728,13 @@ def _update(params, env, env_name, dry_run, sleep_s, run_id, stop_event, log, su
                             if write_store else
                             "preview only: nothing sent, the store is left untouched."), "warn")
 
-    # One status per deal (R4) — but a NACK or Stop mid-run leaves tranches apart. Then
-    # the move is judged per tranche: backward if *any* tranche would go back (judged
-    # from the most advanced), and a "re-send" only if *every* tranche is already there.
-    # Re-sending the target to the tranches that missed it is a forward move.
+    # One status per deal (R4); tranches left apart by a NACK or Stop are judged per
+    # tranche — see deal_warning.
     statuses = [t["status"] for t in deal["tranches"]]
-    hi = max(statuses, key=lambda st: POSITION.get(st, 0))
     if len(set(statuses)) > 1:
         log(f"⚠ Tranches disagree after an incomplete earlier run: {', '.join(statuses)}",
             "warn")
-        warning = (transition_warning(hi, target)
-                   if POSITION[target] < POSITION.get(hi, 0) else None)
-    else:
-        warning = transition_warning(hi, target)
+    warning = deal_warning(statuses, target)
     log(f"[UPDATE] {deal['issuer']} ({deal['ticker']}) deal {store_id} — "
         f"{len(deal['tranches'])} tranche(s) · {'/'.join(dict.fromkeys(statuses))} → {target}")
     if warning:

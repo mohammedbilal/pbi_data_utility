@@ -397,6 +397,47 @@ def test_store_failures() -> None:
         lgim_store.MAX_DRY_RUN_DEALS = real_cap
 
 
+def test_replace_retry() -> None:
+    """Windows refuses a rename over a file a scanner holds for a moment (WinError 5).
+    Simulated here, since the real lock is too rare to hit on demand: the save rides out
+    a brief lock, and a lock that never lifts still fails loudly with no temp file left."""
+    real_replace, real_waits = lgim_store.os.replace, lgim_store.REPLACE_RETRY_WAITS
+    lgim_store.REPLACE_RETRY_WAITS = (0, 0, 0, 0, 0)
+    calls = {"n": 0, "fail": 0}
+
+    def flaky(src, dst):
+        calls["n"] += 1
+        if calls["n"] <= calls["fail"]:
+            raise PermissionError(5, "Access is denied")
+        real_replace(src, dst)
+
+    lgim_store.os.replace = flaky
+    try:
+        # Locked for 3 tries: the insert is stored as normal, with no error.
+        calls.update(n=0, fail=3)
+        before = len(lgim_store.list_deals("EnvRetry"))
+        r = run({"action": "insert", "dry_run": True, "env_name": "EnvRetry", "tranches": 2})
+        check(not r["errors"], f"a brief lock still failed the store write: {r['errors']}")
+        deals = lgim_store.list_deals("EnvRetry")
+        check(len(deals) == before + 1 and len(deals[0]["tranches"]) == 2,
+              "a brief lock lost the deal or a tranche")
+
+        # Locked for good: the write fails as before (logged, keys listed), the store is
+        # untouched, and no temp file is left behind.
+        calls.update(n=0, fail=10 ** 6)
+        snap = store_bytes()
+        r = run({"action": "insert", "dry_run": True, "env_name": "EnvRetry", "tranches": 1})
+        check(any("NOT recorded in the deal store" in e for e in r["errors"]),
+              f"a lasting lock was not reported: {r['errors']}")
+        check(calls["n"] == len(lgim_store.REPLACE_RETRY_WAITS) + 1,
+              f"expected {len(lgim_store.REPLACE_RETRY_WAITS) + 1} rename tries, got {calls['n']}")
+        check(store_bytes() == snap, "a failed save changed the store")
+        check(not list(lgim_store.STORE_PATH.parent.glob(".lgim_deals.*.tmp")),
+              "a failed save left a temp file")
+    finally:
+        lgim_store.os.replace, lgim_store.REPLACE_RETRY_WAITS = real_replace, real_waits
+
+
 def main() -> int:
     test_warning_matrix()
     test_store_round_trip()
@@ -404,6 +445,7 @@ def main() -> int:
     test_environments()
     test_live_path()
     test_store_failures()
+    test_replace_retry()
     print(f"lgim update: 169 warning pairs, store round trip, a 7-step update chain, "
           f"env isolation, and the live path against a stub network")
     if FAILURES:

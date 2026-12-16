@@ -33,6 +33,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,6 +46,9 @@ VERSION = 1
 # Dry-run deals reach nothing, so only the newest are kept; live deals are never
 # pruned — dropping one would make a deal on the platform un-updatable.
 MAX_DRY_RUN_DEALS = 200
+# Seconds to wait after each refused rename before trying again (see _replace): about
+# 1.5 s in all, far longer than a scanner holds a just-written file.
+REPLACE_RETRY_WAITS = (0.05, 0.1, 0.2, 0.4, 0.8)
 
 _lock = threading.Lock()
 
@@ -67,6 +71,22 @@ def _load() -> Dict[str, Any]:
     return data
 
 
+def _replace(src: str, dst: Path) -> None:
+    """``os.replace`` that rides out Windows' transient sharing lock.
+
+    On Windows a rename over a file that something else has open for a moment — an
+    antivirus scan or the search indexer, typically just after the file was written —
+    fails with ``PermissionError`` (WinError 5). That isn't a real error; a few tries a
+    short way apart get through. A lock that outlasts the retries re-raises as before."""
+    for wait in REPLACE_RETRY_WAITS:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            time.sleep(wait)
+    os.replace(src, dst)                   # last try: its error propagates
+
+
 def _save(data: Dict[str, Any]) -> None:
     STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".lgim_deals.", suffix=".tmp", dir=STORE_PATH.parent)
@@ -75,7 +95,7 @@ def _save(data: Dict[str, Any]) -> None:
             json.dump(data, fh, indent=2)
             fh.flush()
             os.fsync(fh.fileno())          # on disk before the rename, or a crash can
-        os.replace(tmp, STORE_PATH)        # leave the renamed file empty
+        _replace(tmp, STORE_PATH)          # leave the renamed file empty
     except BaseException:
         try:
             os.unlink(tmp)

@@ -56,6 +56,8 @@ def _defaults() -> Dict[str, Any]:
                 "credentials": {
                     "bonds_loans": {"username": "RahulK", "password": ""},
                     "interest": {"username": "TRPUser_QA", "password": ""},
+                    # §22.10: TRPUser for every LGIM call (auth, insert, update, lookup).
+                    "lgim": {"username": "TRPUser", "password": ""},
                 },
             }
         },

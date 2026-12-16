@@ -16,6 +16,10 @@
         "tig_orders": {
           "username": "admin",
           "password": ""
+        },
+        "lgim": {
+          "username": "TRPUser",
+          "password": ""
         }
       },
       "db": {
@@ -44,6 +48,10 @@
         },
         "tig_orders": {
           "username": "",
+          "password": ""
+        },
+        "lgim": {
+          "username": "TRPUser",
           "password": ""
         }
       },
@@ -74,6 +82,10 @@
         "tig_orders": {
           "username": "",
           "password": ""
+        },
+        "lgim": {
+          "username": "TRPUser",
+          "password": ""
         }
       },
       "db": {
@@ -102,6 +114,10 @@
         },
         "tig_orders": {
           "username": "Rahul",
+          "password": ""
+        },
+        "lgim": {
+          "username": "TRPUser",
           "password": ""
         }
       },
@@ -132,6 +148,10 @@
         "tig_orders": {
           "username": "",
           "password": ""
+        },
+        "lgim": {
+          "username": "TRPUser",
+          "password": ""
         }
       },
       "db": {
@@ -160,6 +180,10 @@
         },
         "tig_orders": {
           "username": "",
+          "password": ""
+        },
+        "lgim": {
+          "username": "TRPUser",
           "password": ""
         }
       },
