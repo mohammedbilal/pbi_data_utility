@@ -1,0 +1,13 @@
+INDUSTRY,BICS_LEVEL_1_SECTOR_CODE,BICS_LEVEL_1_SECTOR_NAME
+Telecommunications,10,Communications
+Consumer Discretionary,11,Consumer Discretionary
+Consumer Staples,12,Consumer Staples
+Energy,13,Energy
+Financials,14,Financials
+Finance,14,Financials
+Real Estate,15,Real Estate
+Health Care,16,Health Care
+Industrials,17,Industrials
+Basic Materials,18,Materials
+Technology,19,Technology
+Utilities,20,Utilities

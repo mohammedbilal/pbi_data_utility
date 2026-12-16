@@ -1,0 +1,190 @@
+BICS_CODE,BICS_NAME,CLASSIFICATION_LEVEL_4_CODE,CLASSIFICATION_LEVEL_4_NAME
+101010,Advertising & Marketing,CAHB,Media Entertainment
+101011,Cable & Satellite,CAHA,Cable Satellite
+101012,Entertainment Content,CAHB,Media Entertainment
+10101211,Music,CAHB,Media Entertainment
+10101212,Video Games,CAHB,Media Entertainment
+101013,Publishing & Broadcasting,CAHB,Media Entertainment
+10101311,Local TV & Radio Broadcast,CAHB,Media Entertainment
+10101312,Out-of-Home Display Advertising,CAHB,Media Entertainment
+101014,Internet Media & Services,CAHE,Internet & Data
+101110,Telecommunications,CAHC,Wirelines
+10111010,Wireless Telecommunications,CAHD,Wireless
+111010,Apparel & Textile Products,CACG,Textiles
+11101011,Textile & Textile Products,CACG,Textiles
+111011,Automotive,CACA,Automotive
+11101110,Automobiles,CACA,Automotive
+111012,Home Construction,CACD,Home Construction
+11101211,Building Products,CABB,Building Materials
+111013,Home & Office Products,CACJ,Consumer Cyc Products
+11101310,Household Appliances,CACJ,Consumer Cyc Products
+11101312,Housewares,CACJ,Consumer Cyc Products
+11101313,Office Supplies,CACJ,Consumer Cyc Products
+111014,Leisure Products,CACB,Leisure
+11101410,Toys & Games,CACB,Leisure
+11101411,Music Instruments,CACB,Leisure
+11101412,Recreational Vehicles,CACB,Leisure
+111110,Consumer Services,CACI,Consumer Cyc Services
+11111010,Consumer Goods Rental,CACI,Consumer Cyc Services
+11111011,Educational Services,CACI,Consumer Cyc Services
+11111012,Funeral Services,CACI,Consumer Cyc Services
+11111014,Personal Care Services,CACI,Consumer Cyc Services
+11111015,Photography Services,CACI,Consumer Cyc Services
+11111017,Residential Contractors,CACI,Consumer Cyc Services
+111111,Leisure Facilities & Services,CACB,Leisure
+11111110,Casinos & Gaming,CACC,Gaming
+11111111,Cruise Lines,CACB,Leisure
+11111112,Lodging,CACE,Lodging
+11111113,Restaurants,CACH,Restaurants
+11111115,Travel Services,CACI,Consumer Cyc Services
+111210,Wholesale - Discretionary,CACI,Consumer Cyc Services
+11121010,Apparel & Footwear Whslrs,CACI,Consumer Cyc Services
+11121011,Automotive Wholesalers,CACI,Consumer Cyc Services
+11121012,Consumer Elec & Applc Whslrs,CACI,Consumer Cyc Services
+11121013,Home & Office Product Whslrs,CACI,Consumer Cyc Services
+111211,Retail - Discretionary,CACF,Retailers
+11121110,Automotive Retailers,CACF,Retailers
+11121111,Catalog & TV Based Retailers,CACF,Retailers
+11121112,Electronics & Appliances Stores,CACF,Retailers
+11121113,Department Stores,CACF,Retailers
+11121114,Home Products Stores,CACF,Retailers
+11121115,Jewelry & Watch Stores,CACF,Retailers
+11121116,Specialty Apparel Stores,CACF,Retailers
+11121117,Sporting Goods Stores,CACF,Retailers
+111212,E-Commerce Discretionary,CACF,Retailers
+11121210,Online Marketplace,CACF,Retailers
+121010,Food,CADC,Food
+12101010,Agricultural Producers,CADC,Food
+121011,Beverages,CADA,Beverage
+12101110,Alcoholic Beverages,CADA,Beverage
+121012,Tobacco & Cannabis,CADG,Tobacco
+12101211,Cannabis,CADG,Tobacco
+121013,Household Products,CADB,Consumer Products
+12101311,Personal Care Products,CADB,Consumer Products
+12101312,Consumer Healthcare Products,CADB,Consumer Products
+121110,Wholesale - Consumer Staples,CADH,Food and Beverage
+12111010,Agricultural Products Whslrs,CADH,Food and Beverage
+12111012,Other Wholesalers - Staples,CADB,Consumer Products
+121111,Retail - Consumer Staples,CADF,Supermarkets
+12111111,Mass Merchants,CACF,Retailers
+131010,Oil & Gas Supply Chain,CAEB,Integrated
+13101011,Exploration & Production,CAEA,Independent
+13101012,Midstream - Oil & Gas,CAEE,Midstream
+13101013,Refining & Marketing,CAED,Refining
+131011,Oil & Gas Services & Equip,CAEC,Oil Field Services
+131110,Renewable Energy,CAZ,Other Industrial
+13111010,Biofuels,CAZ,Other Industrial
+13111012,Renewable Energy Project Dev,CBA,Electric
+141010,Banking,CCA,Banking
+141110,Asset Management,CCB,Brokerage Assetmanagers Exchanges
+14111010,Investment Companies,CCZ,Other Financial
+14111013,Wealth Management,CCB,Brokerage Assetmanagers Exchanges
+141111,Specialty Finance,CCZ,Other Financial
+14111110,Commercial Finance,CCCB,Non-Captive Diversified Finance
+14111111,Consumer Finance,CCCA,Non-Captive Consumer Finance
+14111112,Mortgage Finance,CCC,Finance Companies
+141112,Institutional Financial Svcs,CCB,Brokerage Assetmanagers Exchanges
+14111211,"Instl Trust, Fiduciary & Custody",CCA,Banking
+14111212,Security & Cmdty Exchanges,CCB,Brokerage Assetmanagers Exchanges
+141210,Insurance,CCDB,P&C
+14121010,Life Insurance,CCDA,Life
+14121013,Reinsurance,CCDB,P&C
+14121014,Insurance Brokers & Services,CCZ,Other Financial
+14121015,Health Insurance,CCDE,Health Insurance
+151010,Real Estate Owners & Developers,CCF,Real Estate
+151011,REIT,CCEZ,Other REITs
+15101111,Health Care REIT,CCEB,Healthcare REITs
+15101113,Residential REIT,CCEA,Apartment REITs
+15101115,Office REIT,CCEC,Office REITs
+15101116,Retail REIT,CCED,Retail REITs
+151012,Real Estate Services,CCF,Real Estate
+161010,Biotech & Pharma,CAIC,Pharmaceuticals
+16101011,Biotech,CAIC,Pharmaceuticals
+161011,Health Care Facilities & Svcs,CAIB,Healthcare Services
+16101111,Health Care Services,CAIB,Healthcare Services
+16101112,Health Care Supply Chain,CAIB,Healthcare Services
+16101113,Managed Care,CCDE,Health Insurance
+161012,Medical Equipment & Devices,CAIA,Healthcare Products
+16101211,Life Science & Diagnostics,CAIA,Healthcare Products
+16101213,Medical Equipment,CAIA,Healthcare Products
+171010,Diversified Industrials,CABC,Diversified Manufacturing
+171011,Aerospace & Defense,CABA,Aerospace/Defense
+17101111,Defense,CABA,Aerospace/Defense
+171012,Electrical Equipment,CABC,Diversified Manufacturing
+17101210,Comml & Res Bldg Equip & Sys,CABC,Diversified Manufacturing
+17101211,Electrical Power Equipment,CABC,Diversified Manufacturing
+17101212,Industrial Automation Controls,CABC,Diversified Manufacturing
+17101213,Measurement Instruments,CABC,Diversified Manufacturing
+17101214,Electrical Components,CABC,Diversified Manufacturing
+171013,Machinery,CABC,Diversified Manufacturing
+17101310,Agricultural Machinery,CABD,Construction Machinery
+17101311,Construction & Mining Machinery,CABD,Construction Machinery
+17101312,Engine & Transmission,CABC,Diversified Manufacturing
+17101313,Factory Automation Equipment,CABC,Diversified Manufacturing
+17101314,Flow Control Equipment,CABC,Diversified Manufacturing
+17101316,Material Handling Machinery,CABC,Diversified Manufacturing
+17101317,Metalworking Machinery,CABC,Diversified Manufacturing
+17101318,Pollution Control Equipment,CABF,Environmental
+171014,Transportation Equipment,CABG,Transportation Equipment
+17101411,Railroad Rolling Stock,CABG,Transportation Equipment
+17101412,Shipbuilding,CABG,Transportation Equipment
+171015,Industrial Intermediate Prod,CABC,Diversified Manufacturing
+17101511,Rubber & Plastic,CABC,Diversified Manufacturing
+171110,Industrial Support Services,CAZ,Other Industrial
+17111011,Industrial Maintenance Svcs,CAZ,Other Industrial
+171111,Commercial Support Services,CAZ,Other Industrial
+17111110,Building Maintenance Services,CAZ,Other Industrial
+17111111,Food Services,CACI,Consumer Cyc Services
+17111112,Printing Services,CAZ,Other Industrial
+17111113,Security Services,CAZ,Other Industrial
+17111115,Waste Management,CABF,Environmental
+17111116,Professional Services,CAZ,Other Industrial
+171112,Transportation & Logistics,CAGC,Transportation Services
+17111210,Airlines,CAGA,Airlines
+17111211,Air Freight,CAGC,Transportation Services
+17111212,Courier Services,CAGC,Transportation Services
+17111213,Marine Shipping,CAGC,Transportation Services
+17111214,Rail Freight,CAGB,Railroads
+17111215,Trucking,CAGC,Transportation Services
+17111216,Transit Services,CAGC,Transportation Services
+17111217,Logistics Services,CAGC,Transportation Services
+17111218,Transport Operations & Services,CAGC,Transportation Services
+171113,Engineering & Construction,CAZ,Other Industrial
+17111310,Engineering Services,CAZ,Other Industrial
+17111312,Building Construction,CAZ,Other Industrial
+181010,Chemicals,CAAA,Chemicals
+18101010,Agricultural Chemicals,CAAA,Chemicals
+18101011,Basic & Diversified Chemicals,CAAA,Chemicals
+18101013,Chemicals Distribution,CAAA,Chemicals
+181011,Construction Materials,CABB,Building Materials
+18101110,Cement & Aggregates,CABB,Building Materials
+181012,Containers & Packaging,CABE,Packaging
+181013,"Forestry, Paper & Wood Products",CAAC,Paper
+18101310,Forestry & Logging,CAAC,Paper
+18101312,Wood Products,CAAC,Paper
+181014,Steel,CAAB,Metals and Mining
+18101411,Metal Svc Centers & Processors,CAAB,Metals and Mining
+181015,Metals & Mining,CAAB,Metals and Mining
+18101510,Iron,CAAB,Metals and Mining
+18101513,Mineral & Precious Stone Mining,CAAB,Metals and Mining
+18101514,Coal Mining,CAAB,Metals and Mining
+18101515,Mining Services,CAAB,Metals and Mining
+18101516,Metals & Ore Whslrs & Traders,CAAB,Metals and Mining
+191010,Technology Hardware,CAFA,Hardware
+19101010,Communications Equipment,CAFA,Hardware
+19101011,Consumer Electronics,CAFA,Hardware
+19101013,Specialty Technology Hardware,CAFA,Hardware
+19101014,Electronics Components,CAFA,Hardware
+19101015,EMS/ODM,CAFA,Hardware
+19101016,Technology Distributors,CAFD,Technology Services
+191011,Semiconductors,CAFB,Semiconductors
+19101110,Semiconductor Mfg,CAFB,Semiconductors
+191110,Software,CAFC,Software
+19111011,Infrastructure Software,CAFC,Software
+191111,IT Services,CAFD,Technology Services
+201010,Electric Utilities,CBA,Electric
+20101012,Electric Transmission & Dist,CBA,Electric
+20101013,District Heating & Cooling,CBZ,Other Utility
+201011,Gas & Water Utilities,CBBA,Distributors
+20101111,Water Utilities,CBZ,Other Utility
+201012,Elec & Gas Marketing & Trading,CBZ,Other Utility

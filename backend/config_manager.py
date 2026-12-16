@@ -62,6 +62,7 @@ def _defaults() -> Dict[str, Any]:
         "reference_dirs": {
             "bonds": "C:\\python\\LATEST_PBI_JSON\\reference",
             "loans": "C:\\python\\PBI_LOAN_JSON_PUBLISHER_V1\\reference_data",
+            "lgim": "{BACKEND_DIR}/reference/lgim",
         },
         "tool_defaults": {
             "bonds": {"single": 0, "multi": 1, "tranches_per_multi": [3, 8], "sleep_ms": 100},

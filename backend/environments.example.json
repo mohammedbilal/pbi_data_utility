@@ -180,7 +180,8 @@
     "bonds": "{BACKEND_DIR}/reference/bonds",
     "loans": "{BACKEND_DIR}/reference/loans",
     "securitized": "{BACKEND_DIR}/reference/securitized",
-    "munis": "{BACKEND_DIR}/reference/munis"
+    "munis": "{BACKEND_DIR}/reference/munis",
+    "lgim": "{BACKEND_DIR}/reference/lgim"
   },
   "email": {
     "recipient": "",

@@ -122,6 +122,7 @@ Stored at the top level of `environments.json` (not per-environment — they are
 | `reference_dirs.loans` | `{BACKEND_DIR}/reference/loans` | Loans CSV reference data |
 | `reference_dirs.securitized` | `{BACKEND_DIR}/reference/securitized` | ABS CSV reference data (10 files, §20.5) |
 | `reference_dirs.munis` | `{BACKEND_DIR}/reference/munis` | Munis CSV reference data (7 files, §21.5) |
+| `reference_dirs.lgim` | `{BACKEND_DIR}/reference/lgim` | LGIM CSV reference data (4 generated + 3 authored files, §22.6) |
 
 `{BACKEND_DIR}` is expanded by `config_manager._resolve`. These were absolute
 `C:\python\...` paths until 2026-09-24; the placeholder makes one file correct on Windows, on
@@ -5025,10 +5026,95 @@ non-US/UK forms, 151 as repeat names and 4 as over-long. Of the existing list, 1
 (983 US, 124 GB); its other 957 duplicate a listed company or each other. The exact count depends
 on the final legal-form list.
 
-**Proposed — layout:** as ABS and Munis. That is `backend/reference/lgim/`, a `reference_dirs.lgim`
-key (§4.2), and a checked-in, seeded `_generate.py` that is never called at runtime. The Bloomberg
-enums are extracted from the Enum Values tab. The authored mappings live in CSVs beside them:
-industry → Equity BICS L1, BICS → Classification Corporate branch, and BICS → NACE.
+**Decided — layout (built in S1, 2026-12-16):** as ABS and Munis. That is `backend/reference/lgim/`,
+a `reference_dirs.lgim` key (§4.2), and a checked-in, seeded `_generate.py` that is never called at
+runtime. The Bloomberg enums are extracted from the Enum Values tab. The authored mappings live in
+CSVs beside them: industry → Equity BICS L1, BICS → Classification Corporate branch, and BICS → NACE.
+
+**Decided — S1 build (2026-12-16).** These settle the decisions §22.6 left to the build. The
+code is `backend/reference/lgim/_generate.py`, the check is `tests/test_lgim_reference.py`.
+
+| File | Kind | Content |
+|---|---|---|
+| `issuers.csv` | generated | 7,902 rows, one per issuer, every issuer-level value |
+| `ratings.csv` | generated | aligned long-term ladder, `RTG_MOODY` / `RTG_SP` / `RTG_FITCH` + `ISSUER_WEIGHT` |
+| `calc_types.csv` | generated | `COUPON_TYPE` → `CALC_TYP` + `CALC_TYP_DES` pairs |
+| `refix_freq.csv` | generated | `REFIX_FREQ` code + description (floaters only, T2) |
+| `map_industry_bics.csv` | authored | listed `INDUSTRY` → Equity BICS L1 (12 rows) |
+| `map_bics_classification.csv` | authored | Equity BICS L3/L4 → Classification L4, Corporate branch (189 rows) |
+| `map_bics_nace.csv` | authored | Equity BICS L3/L4 → NACE class code (189 rows) |
+
+`issuers.csv` columns use the **payload key names** where one exists (`BICS_LEVEL_*`,
+`CLASSIFICATION_LEVEL_*`, `NACE_CLASS_NAME`, `ID_BB_COMPANY`, `RTG_MDY_ISSUER`, `ISSUER_RATING`), so
+the engine copies them across. `BICS_L1_FROM` (`industry`/`hint`/`drawn`) and `SOURCE`
+(`listed`/`existing`) are audit columns and are not sent.
+
+- **Pool: 7,902 issuers.** 7,038 are listed (1,516 GB) and 864 come from the existing list.
+  Listed rows dropped: 225 non-US/UK legal form, 3 depositary receipts, 4 over 100 characters,
+  146 repeat names. Existing-list rows dropped: 49 foreign names and 1,151 repeats. The figure is
+  below the ≈8,200 measured earlier because of the dedupe refinement below.
+- **Dedupe key, refined.** Case, punctuation and `&` are normalised as decided. The key also drops
+  trailing US/UK legal forms (`INC`, `CORP`, `CORPORATION`, `CO`, `COMPANY`, `LLC`, `LP`, `LTD`,
+  `LIMITED`, `PLC`, `INCORPORATED`) and a leading or trailing `THE`, and it ignores spaces.
+  Without this, 199 groups of one company stayed apart: `HOME DEPOT INC` / `HOME DEPOT INC THE`,
+  `MEDTRONIC INC` / `MEDTRONIC PLC`, `CONCENTRIX CORP` / `CONCENTRIX CORPORATION`,
+  `W. P. CAREY INC.` / `W.P. CAREY INC.`. That serves the decided *one row per company*.
+- **Legal-form drop list (final):** `SA SAB SAPI SAA SAE CV NV BV AG SE LD AS ASA AB SPA SRL OYJ GMBH
+  KGAA BHD TBK PCL LTDA SAS SCA SARL BSC SAOG QSC PSC JSC PJSC OJSC OAO PAO DD NYRT SGPS ANONYME
+  ANONIMA`. Tokens are compared with dots and slashes closed up (`S.A.B.` → `SAB`, `A/S` → `AS`).
+  A token counts in the last three words or the first word (`PJSC TATNEFT`, `AB "IGNITIS GRUPE"`).
+  **A name whose last word is a US/UK form is always kept.** That keeps `BV FINANCIAL INC.`,
+  `HF SINCLAIR CORPORATION`, `SL GREEN REALTY CORP`, `BARR (A.G.) PLC` and
+  `GULF RESOURCES INC. (NV)`, where NV is Nevada. A trailing parenthetical is ignored for this test.
+- **Depositary receipts are dropped** (`DEPOSITARY`, `SPONSORED`, `ADR(S)`, or `ADS(S)` as the last
+  word). They are foreign issuers by definition, and their `NAME` is a security description, as in
+  `NOKIA CORPORATION SPONSORED`. `ADS-TEC ENERGY PLC` is a company and is kept.
+- **Existing-list rows naming a foreign country or city are dropped** (`CHINA`, `JAPAN`, `KOREA`,
+  `CANADA`, `TOKYO`, … 49 rows, e.g. `KOREA NATIONAL OIL CORP`). The suffix gives the *country*, but
+  it does not make a name *US/UK-looking*. Regional words (`PACIFIC`, `EUROPEAN`, `ASIA`) are not
+  markers, since they hit `GEORGIA-PACIFIC LLC` and `COCA COLA EUROPEAN PARTNERS PLC`. Listed rows
+  are not filtered this way, because their `COUNTRY` is decided (listed in ≠ incorporated in).
+- **`TBD` tickers are written blank**, so `_TickerMinter` derives one from the name instead of
+  handing the literal `TBD` to the first such issuer.
+- **How an issuer without a usable `INDUSTRY` gets L1** (`Miscellaneous`, blank, existing list):
+  1. A **name hint** applies first. There are 14 rules, e.g. `BANK`/`BANCORP` → `141010` Banking,
+     `INSURANCE` → `141210`, `FUND`/`INVESTMENT TRUST` → `14111010` Investment Companies, `GOLD` →
+     `18101512` Precious Metals, `ELECTRIC` → `201010`, `AIRLINES` → `17111210`.
+  2. Otherwise L1 is **drawn** in the proportions the mapped listed rows have.
+
+  A hint also **narrows L2–L4** for a row whose `INDUSTRY` gives L1, but only when it agrees with
+  that L1. A contradicting hint is ignored. Result: 6,793 rows take L1 from industry, 91 from a hint
+  and 1,018 are drawn. L4 is then drawn uniformly over the Equity-tree L4 codes under the prefix.
+  L2 and L3 follow from it by prefix. Two L4 codes are never drawn: `11111013` *Non-Profit
+  Organization* and `11111016` *Political Committees*.
+- **The two authored BICS mappings** are keyed by an Equity BICS L3 (6-digit) code, with L4 (8-digit)
+  overrides where the L3 is too coarse. The **longest match wins**, e.g. `141210` Insurance →
+  `CCDB` P&C, but `14121010` Life Insurance → `CCDA` Life. Every drawable L4 resolves in both maps,
+  or the build stops. The Classification L3 is the L3 code whose code minus the `***` marker equals
+  the first three characters of the L4 (`CCA` → `CCA***`, `CBBA` → `CBB***`, `CAAA` → `CAA`).
+  The workbook's NACE list is **NACE Rev 2.1**: `64.21` holding companies, `63.10` computing
+  infrastructure. Rev 2 codes like `52.29` do not exist in it. The map is written by **code**,
+  and the generator emits the **description** (`NACE_CLASS_NAME` is returned as description).
+- **`ID_BB_COMPANY`:** `100,000 + SHA-256(seed, issuer key) mod 99,900,000` gives 6–8 digits with no
+  leading zero, which fits `\d{1,9}`. It is unique across the pool: a collision takes the next free
+  integer, in name order. The values are synthetic, not Bloomberg's real company IDs.
+- **Issuer-rating distribution:** one aligned ladder, `Aaa/AAA/AAA` down to `Caa3/CCC-/CCC-` (19
+  notches, all on the long-term enums). Weights sum to 100: investment grade 63 and high yield 37,
+  with the mode at `Baa2` (13). Nothing is in default territory. Each issuer carries
+  `ISSUER_RATING` (`Moody's/S&P/Fitch`, the Bonds format) and `RTG_MDY_ISSUER`, which is its
+  Moody's part (§22.5.5). Tranche ratings are S2's: they notch off `ratings.csv`.
+- **`CALC_TYP` pairs** are the workbook's sample codes. Fixed uses `1` *STREET CONVENTION* (weight 3)
+  and `13` *STREET CONV FIXED* (weight 1). Float uses `21` *FLOAT RATE NOTE*. **Prelim reads the
+  Fixed rows**, being a fixed coupon not yet set. **`REFIX_FREQ`** is `4` *QUARTERLY* (6),
+  `12` *MONTHLY* (2), `2` *SEMI-ANNUAL* (1) and `1` *ANNUAL* (1). All are Corp-applicable.
+- **Randomness** is a SHA-256 of a fixed seed plus the issuer key, not `random`, so output is
+  byte-stable across Python versions. It is not stable under a change of *input*. Drawn-L1
+  weights come from the pool, and ID collisions resolve in name order, so editing
+  `reference/bonds/issuers.csv` can move unrelated LGIM rows. The test then reports the files as
+  differing from a fresh run.
+- **Known and accepted:** 95 US-listed `… PLC` rows keep `COUNTRY = US`, as decided (Accenture,
+  Aon, … are mostly Irish anyway). For 20 of them the GB listing of the same company loses to
+  *first row wins*, e.g. `BARCLAYS PLC` → `US` / `BCS`.
 
 **Proposed — issuer-dependence** (the Munis rule, §21). Every issuer-level value is one row in
 `issuers.csv`, drawn **once per deal** and **never re-drawn on an update**: name, ticker, the

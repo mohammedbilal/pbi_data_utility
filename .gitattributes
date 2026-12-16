@@ -9,3 +9,8 @@ Dockerfile text eol=lf
 *.bat text eol=crlf
 *.ps1 text eol=crlf
 *.vbs text eol=crlf
+
+# Generated reference data is written with LF and its test compares it byte-for-byte
+# with a fresh generator run (tests/test_lgim_reference.py), so a CRLF checkout would
+# read as "stale".
+backend/reference/lgim/*.csv text eol=lf

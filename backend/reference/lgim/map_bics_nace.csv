@@ -1,0 +1,190 @@
+BICS_CODE,BICS_NAME,NACE_CODE,NACE_CLASS_NAME
+101010,Advertising & Marketing,73.11,Activities of advertising agencies
+101011,Cable & Satellite,61.10,"Wired, wireless, and satellite telecommunication activities"
+101012,Entertainment Content,59.11,"Motion picture, video and television programme production activities"
+10101211,Music,59.20,Sound recording and music publishing activities
+10101212,Video Games,58.21,Publishing of video games
+101013,Publishing & Broadcasting,58.19,"Other publishing activities, except software publishing"
+10101311,Local TV & Radio Broadcast,60.20,"Television programming, broadcasting and video distribution activities"
+10101312,Out-of-Home Display Advertising,73.11,Activities of advertising agencies
+101014,Internet Media & Services,63.92,Other information service activities
+101110,Telecommunications,61.10,"Wired, wireless, and satellite telecommunication activities"
+10111010,Wireless Telecommunications,61.10,"Wired, wireless, and satellite telecommunication activities"
+111010,Apparel & Textile Products,14.29,Manufacture of other wearing apparel and accessories n.e.c.
+11101011,Textile & Textile Products,13.99,Manufacture of other textiles n.e.c.
+111011,Automotive,29.32,Manufacture of other parts and accessories for motor vehicles
+11101110,Automobiles,29.10,Manufacture of motor vehicles
+111012,Home Construction,41.00,Construction of residential and non-residential buildings
+11101211,Building Products,23.99,Manufacture of other non-metallic mineral products n.e.c.
+111013,Home & Office Products,31.00,Manufacture of furniture
+11101310,Household Appliances,27.51,Manufacture of electric domestic appliances
+11101312,Housewares,23.41,Manufacture of ceramic household and ornamental articles
+11101313,Office Supplies,17.23,Manufacture of paper stationery
+111014,Leisure Products,32.30,Manufacture of sports goods
+11101410,Toys & Games,32.40,Manufacture of games and toys
+11101411,Music Instruments,32.20,Manufacture of musical instruments
+11101412,Recreational Vehicles,29.20,Manufacture of bodies and coachwork for motor vehicles; manufacture of trailers
+111110,Consumer Services,96.99,Other personal service activities n.e.c.
+11111010,Consumer Goods Rental,77.22,Rental and leasing of other personal and household goods
+11111011,Educational Services,85.59,Other education n.e.c.
+11111012,Funeral Services,96.30,Funeral and related activities
+11111014,Personal Care Services,96.22,Beauty care and other beauty treatment activities
+11111015,Photography Services,74.20,Photographic activities
+11111017,Residential Contractors,43.22,"Plumbing, heat and air-conditioning installation"
+111111,Leisure Facilities & Services,93.21,Activities of amusement parks and theme parks
+11111110,Casinos & Gaming,92.00,Gambling and betting activities
+11111111,Cruise Lines,50.10,Sea and coastal passenger water transport
+11111112,Lodging,55.10,Hotels and similar accommodation
+11111113,Restaurants,56.11,Restaurant activities
+11111115,Travel Services,79.11,Travel agency activities
+111210,Wholesale - Discretionary,46.90,Non-specialised wholesale trade
+11121010,Apparel & Footwear Whslrs,46.42,Wholesale of clothing and footwear
+11121011,Automotive Wholesalers,46.71,Wholesale of motor vehicles
+11121012,Consumer Elec & Applc Whslrs,46.43,Wholesale of electrical household appliances
+11121013,Home & Office Product Whslrs,46.47,"Wholesale of household, office and shop furniture, carpets and"
+111211,Retail - Discretionary,47.78,Retail sale of other new goods
+11121110,Automotive Retailers,47.81,Retail sale of motor vehicles
+11121111,Catalog & TV Based Retailers,47.12,Other non-specialised retail sale
+11121112,Electronics & Appliances Stores,47.54,Retail sale of electrical household appliances
+11121113,Department Stores,47.12,Other non-specialised retail sale
+11121114,Home Products Stores,47.52,"Retail sale of hardware, building materials, paints and glass"
+11121115,Jewelry & Watch Stores,47.77,Retail sale of watches and jewellery
+11121116,Specialty Apparel Stores,47.71,Retail sale of clothing
+11121117,Sporting Goods Stores,47.63,Retail sale of sporting equipment
+111212,E-Commerce Discretionary,47.78,Retail sale of other new goods
+11121210,Online Marketplace,47.91,Intermediation service activities for non-specialised retail sale
+121010,Food,10.89,Manufacture of other food products n.e.c.
+12101010,Agricultural Producers,01.11,"Growing of cereals, other than rice, leguminous crops and oil seeds"
+121011,Beverages,11.07,Manufacture of soft drinks and bottled waters
+12101110,Alcoholic Beverages,11.05,Manufacture of beer
+121012,Tobacco & Cannabis,12.00,Manufacture of tobacco products
+12101211,Cannabis,01.28,"Growing of spices, aromatic, drug and pharmaceutical crops"
+121013,Household Products,20.41,"Manufacture of soap and detergents, cleaning and polishing preparations"
+12101311,Personal Care Products,20.42,Manufacture of perfumes and toilet preparations
+12101312,Consumer Healthcare Products,21.20,Manufacture of pharmaceutical preparations
+121110,Wholesale - Consumer Staples,46.39,"Non-specialised wholesale of food, beverages and tobacco"
+12111010,Agricultural Products Whslrs,46.21,"Wholesale of grain, unmanufactured tobacco, seeds and animal feeds"
+12111012,Other Wholesalers - Staples,46.90,Non-specialised wholesale trade
+121111,Retail - Consumer Staples,47.11,"Non-specialised retail sale of predominately food, beverages or tobacco"
+12111111,Mass Merchants,47.12,Other non-specialised retail sale
+131010,Oil & Gas Supply Chain,06.10,Extraction of crude petroleum
+13101011,Exploration & Production,06.10,Extraction of crude petroleum
+13101012,Midstream - Oil & Gas,49.50,Transport via pipeline
+13101013,Refining & Marketing,19.20,Manufacture of refined petroleum products and fossil fuel products
+131011,Oil & Gas Services & Equip,09.10,Support activities for petroleum and natural gas extraction
+131110,Renewable Energy,27.11,"Manufacture of electric motors, generators and transformers"
+13111010,Biofuels,20.51,Manufacture of liquid biofuels
+13111012,Renewable Energy Project Dev,35.12,Production of electricity from renewable sources
+141010,Banking,64.19,Other monetary intermediation
+141110,Asset Management,66.30,Fund management activities
+14111010,Investment Companies,64.31,Activities of money market and non-money market investments funds
+14111013,Wealth Management,66.19,"Other activities auxiliary to financial services, except insurance and pension"
+141111,Specialty Finance,64.99,"Other financial service activities, except insurance and pension funding n.e.c."
+14111110,Commercial Finance,64.91,Financial leasing
+14111111,Consumer Finance,64.92,Other credit granting
+14111112,Mortgage Finance,64.92,Other credit granting
+141112,Institutional Financial Svcs,66.12,Security and commodity contracts brokerage
+14111211,"Instl Trust, Fiduciary & Custody",66.19,"Other activities auxiliary to financial services, except insurance and pension"
+14111212,Security & Cmdty Exchanges,66.11,Administration of financial markets
+141210,Insurance,65.12,Non-life insurance
+14121010,Life Insurance,65.11,Life insurance
+14121013,Reinsurance,65.20,Reinsurance
+14121014,Insurance Brokers & Services,66.22,Activities of insurance agents and brokers
+14121015,Health Insurance,65.12,Non-life insurance
+151010,Real Estate Owners & Developers,68.20,Rental and operating of own or leased real estate
+151011,REIT,68.20,Rental and operating of own or leased real estate
+15101111,Health Care REIT,68.20,Rental and operating of own or leased real estate
+15101113,Residential REIT,68.20,Rental and operating of own or leased real estate
+15101115,Office REIT,68.20,Rental and operating of own or leased real estate
+15101116,Retail REIT,68.20,Rental and operating of own or leased real estate
+151012,Real Estate Services,68.32,Other real estate activities on a fee or contract basis
+161010,Biotech & Pharma,21.20,Manufacture of pharmaceutical preparations
+16101011,Biotech,72.10,Research and experimental development on natural sciences and engineering
+161011,Health Care Facilities & Svcs,86.10,Hospital activities
+16101111,Health Care Services,86.99,Other human health activities n.e.c.
+16101112,Health Care Supply Chain,46.46,Wholesale of pharmaceutical and medical goods
+16101113,Managed Care,65.12,Non-life insurance
+161012,Medical Equipment & Devices,32.50,Manufacture of medical and dental instruments and supplies
+16101211,Life Science & Diagnostics,26.51,"Manufacture of instruments and appliances for measuring, testing and navigation"
+16101213,Medical Equipment,26.60,"Manufacture of irradiation, electromedical and electrotherapeutic equipment"
+171010,Diversified Industrials,28.29,Manufacture of other general-purpose machinery n.e.c.
+171011,Aerospace & Defense,30.31,Manufacture of civilian air and spacecraft and related machinery
+17101111,Defense,30.32,Manufacture of military air and spacecraft and related machinery
+171012,Electrical Equipment,27.90,Manufacture of other electrical equipment
+17101210,Comml & Res Bldg Equip & Sys,28.25,Manufacture of non-domestic air conditioning equipment
+17101211,Electrical Power Equipment,27.11,"Manufacture of electric motors, generators and transformers"
+17101212,Industrial Automation Controls,27.12,Manufacture of electricity distribution and control apparatus
+17101213,Measurement Instruments,26.51,"Manufacture of instruments and appliances for measuring, testing and navigation"
+17101214,Electrical Components,27.33,Manufacture of wiring devices
+171013,Machinery,28.29,Manufacture of other general-purpose machinery n.e.c.
+17101310,Agricultural Machinery,28.30,Manufacture of agricultural and forestry machinery
+17101311,Construction & Mining Machinery,28.92,"Manufacture of machinery for mining, quarrying and construction"
+17101312,Engine & Transmission,28.11,"Manufacture of engines and turbines, except aircraft, vehicle and cycle engines"
+17101313,Factory Automation Equipment,28.99,Manufacture of other special-purpose machinery n.e.c.
+17101314,Flow Control Equipment,28.14,Manufacture of other taps and valves
+17101316,Material Handling Machinery,28.22,Manufacture of lifting and handling equipment
+17101317,Metalworking Machinery,28.41,Manufacture of metal forming machinery and machine tools for metal work
+17101318,Pollution Control Equipment,28.29,Manufacture of other general-purpose machinery n.e.c.
+171014,Transportation Equipment,29.10,Manufacture of motor vehicles
+17101411,Railroad Rolling Stock,30.20,Manufacture of railway locomotives and rolling stock
+17101412,Shipbuilding,30.11,Building of civilian ships and floating structures
+171015,Industrial Intermediate Prod,25.99,Manufacture of other fabricated metal products n.e.c.
+17101511,Rubber & Plastic,22.26,Manufacture of other plastic products
+171110,Industrial Support Services,46.64,Wholesale of other machinery and equipment
+17111011,Industrial Maintenance Svcs,33.12,Repair and maintenance of machinery
+171111,Commercial Support Services,82.99,Other business support service activities n.e.c.
+17111110,Building Maintenance Services,81.10,Combined facilities support activities
+17111111,Food Services,56.22,Contract catering service activities and other food service activities
+17111112,Printing Services,18.12,Other printing
+17111113,Security Services,80.01,Investigation and private security activities
+17111115,Waste Management,38.11,Collection of non-hazardous waste
+17111116,Professional Services,70.20,Business and other management consultancy activities
+171112,Transportation & Logistics,52.26,Other support activities for transportation
+17111210,Airlines,51.10,Passenger air transport
+17111211,Air Freight,51.21,Freight air transport
+17111212,Courier Services,53.20,Other postal and courier activities
+17111213,Marine Shipping,50.20,Sea and coastal freight water transport
+17111214,Rail Freight,49.20,Freight rail transport
+17111215,Trucking,49.41,Freight transport by road
+17111216,Transit Services,49.31,Scheduled passenger transport by road
+17111217,Logistics Services,52.25,Logistics service activities
+17111218,Transport Operations & Services,52.21,Service activities incidental to land transportation
+171113,Engineering & Construction,42.99,Construction of other civil engineering projects n.e.c.
+17111310,Engineering Services,71.12,Engineering activities and related technical consultancy
+17111312,Building Construction,41.00,Construction of residential and non-residential buildings
+181010,Chemicals,20.59,Manufacture of other chemical products n.e.c.
+18101010,Agricultural Chemicals,20.15,Manufacture of fertilisers and nitrogen compounds
+18101011,Basic & Diversified Chemicals,20.14,Manufacture of other organic basic chemicals
+18101013,Chemicals Distribution,46.85,Wholesale of chemical products
+181011,Construction Materials,23.61,Manufacture of concrete products for construction purposes
+18101110,Cement & Aggregates,23.51,Manufacture of cement
+181012,Containers & Packaging,25.92,Manufacture of light metal packaging
+181013,"Forestry, Paper & Wood Products",17.12,Manufacture of paper and paperboard
+18101310,Forestry & Logging,02.20,Logging
+18101312,Wood Products,16.21,Manufacture of veneer sheets and wood-based panels
+181014,Steel,24.10,Manufacture of basic iron and steel and of ferro-alloys
+18101411,Metal Svc Centers & Processors,46.82,Wholesale of metals and metal ores
+181015,Metals & Mining,07.29,Mining of other non-ferrous metal ores
+18101510,Iron,07.10,Mining of iron ores
+18101513,Mineral & Precious Stone Mining,08.99,Other mining and quarrying n.e.c.
+18101514,Coal Mining,05.10,Mining of hard coal
+18101515,Mining Services,09.90,Support activities for other mining and quarrying
+18101516,Metals & Ore Whslrs & Traders,46.82,Wholesale of metals and metal ores
+191010,Technology Hardware,26.20,Manufacture of computers and peripheral equipment
+19101010,Communications Equipment,26.30,Manufacture of communication equipment
+19101011,Consumer Electronics,26.40,Manufacture of consumer electronics
+19101013,Specialty Technology Hardware,26.70,"Manufacture of optical instruments, magnetic and optical media and photographic"
+19101014,Electronics Components,26.11,Manufacture of electronic components
+19101015,EMS/ODM,26.12,Manufacture of loaded electronic boards
+19101016,Technology Distributors,46.50,Wholesale of information and communication equipment
+191011,Semiconductors,26.11,Manufacture of electronic components
+19101110,Semiconductor Mfg,28.99,Manufacture of other special-purpose machinery n.e.c.
+191110,Software,58.29,Other software publishing
+19111011,Infrastructure Software,62.10,Computer programming activities
+191111,IT Services,62.20,Computer consultancy and computer facilities management activities
+201010,Electric Utilities,35.11,Production of electricity from non-renewable sources
+20101012,Electric Transmission & Dist,35.13,Transmission of electricity
+20101013,District Heating & Cooling,35.30,Steam and air conditioning supply
+201011,Gas & Water Utilities,35.22,Distribution of gaseous fuels through mains
+20101111,Water Utilities,36.00,"Water collection, treatment and supply"
+201012,Elec & Gas Marketing & Trading,35.15,Trade of electricity

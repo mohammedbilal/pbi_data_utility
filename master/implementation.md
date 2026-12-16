@@ -3417,6 +3417,99 @@ follows them unless the user says otherwise. R10, the §22.7 research run, decid
 fields are populated at each status. It can arrive during the build: until then an insert
 populates every field.
 
+## Changes — 2026-12-16 (S1) — LGIM build slice S1: reference data
+
+*Reference data, its test and one config key. No engine, router or UI code; Bonds untouched.*
+
+**Files**
+
+- New: `backend/reference/lgim/_generate.py` (the build script. It is seeded and byte-stable,
+  takes an optional `OUT_DIR`, and is never called at runtime).
+- New outputs: `issuers.csv` (7,902 rows, ~2.3 MB), `ratings.csv`, `calc_types.csv` and
+  `refix_freq.csv`.
+- New authored inputs: `map_industry_bics.csv`, `map_bics_classification.csv` and
+  `map_bics_nace.csv`.
+- New: `backend/tests/test_lgim_reference.py`.
+- `backend/config_manager.py`: `_defaults()` gains `reference_dirs.lgim`.
+- `backend/environments.example.json`: gains the same key.
+- `.gitattributes`: `backend/reference/lgim/*.csv text eol=lf`. The test compares the checked-in
+  files byte-for-byte with a fresh run, and `core.autocrlf=true` would otherwise check them out
+  CRLF, so they would read as stale on a fresh clone.
+- `master/spec.md`: the §4.2 table, plus §22.6 *"Decided — S1 build"*.
+
+**Decisions.** All are recorded in spec §22.6. In short:
+
+- the final legal-form drop list, with the rule that a name whose last word is a US/UK form is
+  always kept;
+- `Miscellaneous` / blank / existing-list issuers get L1 from a name hint (14 rules), or else a
+  draw in the listed rows' L1 proportions;
+- both BICS maps are keyed by L3 with L4 overrides, longest match wins. NACE is Rev 2.1 and is
+  mapped by code;
+- `ID_BB_COMPANY` is a hash-derived 6–8-digit integer, unique;
+- issuer ratings follow a 19-notch aligned ladder, 63% investment grade, mode `Baa2`;
+- the `CALC_TYP` and `REFIX_FREQ` subsets (Prelim reads the Fixed rows).
+
+**Deviations from spec**
+
+- **Dedupe key refined:** it also strips trailing US/UK legal forms and `THE`, and ignores spaces.
+  This merged 199 same-company groups the decided key left apart. That is why the pool is 7,902,
+  not the ≈8,200 measured with the draft rules.
+- **Two filters the spec did not list:** depositary receipts are dropped (3 rows), and so are
+  existing-list names that name a foreign country or city (49 rows). Both serve the decided
+  *US/UK-looking* rule.
+
+**Verification**
+
+- `tests/test_lgim_reference.py` passes. It checks pool size, names, both chains against the
+  workbook (loaded independently of the generator), `CALC_TYP` / `REFIX_FREQ` / rating pairs,
+  `ID_BB_COMPANY`, and `RTG_MDY_ISSUER` = the Moody's part of `ISSUER_RATING`. It also runs the
+  generator twice and requires byte-identical output, equal to the checked-in files.
+- A mutation run against a corrupted copy (a broken BICS nest, a Moody's mismatch, a
+  non-Corporate L1) produced 6 failures, as expected.
+- The other backend tests:
+  - `test_abs_slice1`, `test_email_ingest`, `test_label_form` and `test_upload_flow` pass.
+  - `test_abs_slice2` crashes (`KeyError: 'ASSET_TYPE'`).
+  - `test_munis` fails intermittently (`maturity 1 matures before delivery`, 4 of 6 runs).
+
+  Both reproduce **on clean HEAD** with S1 stashed, so they are pre-existing (open items below).
+- `python -c "import main"` is OK. No JSX changed.
+
+**Code review**
+
+- **Round 1** (`high`) fixed:
+  - the CRLF/byte-compare trap (`.gitattributes`);
+  - a docstring that overclaimed input-stability;
+  - the test reading CSVs without BOM tolerance;
+  - over-broad name hints (`GOLD` gave Iron, bare `OIL` caught `J-OIL MILLS`, `ELECTRIC` gave
+    District Heating).
+
+  Declined, then reversed in round 2: foreign names in the existing list.
+- **Round 2** (`high`) fixed:
+  - existing-list foreign names tagged `US`, by adding the country/city filter;
+  - ADR share-class rows (`NOKIA CORPORATION SPONSORED`);
+  - the test's uniqueness check depending only on `norm_key`, by adding fixed cases;
+  - the "stale" message, which now names the inputs that can cause it.
+
+  Declined: a `read_csv` robustness nit (an offline build over fixed inputs, where a bad row
+  already fails loudly).
+
+**Open items**
+
+- **For S2/S4:** an existing `environments.json` (local or Docker `data/`) predates the key, so
+  it has no `reference_dirs.lgim`. Seeding never merges new keys. The engine or router must fall
+  back to `{BACKEND_DIR}/reference/lgim` when the key is absent.
+- **Pre-existing, not S1:**
+  - `config_manager._defaults()` still carries absolute bonds/loans paths and no
+    securitized/munis keys;
+  - `test_abs_slice2.py` still asserts `ASSET_TYPE`, which was removed 2026-09-09;
+  - `test_munis.py` is flaky. It fails about 2 runs in 3 today, probably date-sensitive
+    (mid-December first maturity vs delivery date).
+- **Accepted:** 95 US-listed `… PLC` rows keep `COUNTRY = US`, and 20 of them shadow their GB
+  listing (`BARCLAYS PLC` → `US`/`BCS`). This follows the decided *country from the listed file*
+  and *first row wins*.
+- The name hints and the country-marker list are heuristics. Rows they miss fall back to a draw
+  within the industry's L1, or stay in the pool.
+
 ## LGIM build — slices S1–S7 (planned 2026-12-16)
 
 The LGIM tab (spec §22) is built in **seven slices, one fresh chat per slice**. The user opens a
@@ -3431,7 +3524,7 @@ code — never in chat history.
 
 | Slice | What | Needs | Status | Date |
 |---|---|---|---|---|
-| S1 | Reference data | — | Not started | |
+| S1 | Reference data | — | Done | 2026-12-16 |
 | S2 | Insert engine (dry run) | S1 | Not started | |
 | S3 | Deal store + update engine (dry run) | S2 | Not started | |
 | S4 | Lookup client + backend wiring | S3 | Not started | |
