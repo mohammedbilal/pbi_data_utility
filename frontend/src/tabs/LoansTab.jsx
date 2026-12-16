@@ -158,10 +158,13 @@ export default function LoansTab({ config, activeEnvName, prefill, onPrefillCons
               <div className="field">
                 <label>Email format</label>
                 <select value={emailFormat} onChange={e => setEmailFormat(e.target.value)}>
-                  <option value="loan_jpm">JPM Loan Launch (COMPANY/BORROWER/BUSINESS/UOP)</option>
-                  <option value="loan_barclays">Barclays Lead Left / Calendar (+ Commitments Due)</option>
-                  <option value="loan_citi">Citi Loan (Borrower/Facility)</option>
-                  <option value="loan_rbc">RBC Debut TLB (narrative + Business/Sponsor)</option>
+                  <option value="loan_jpm">JPM Loan Launch — ticker in Business prose (NYSE:TICK)</option>
+                  <option value="loan_barclays">Barclays Lead Left — ticker after name (TICK)</option>
+                  <option value="loan_citi">Citi Loan — ticker on Borrower line (NYSE: TICK)</option>
+                  <option value="loan_rbc">RBC Debut TLB — ticker as short name ("TICK")</option>
+                  <option value="loan_ubs">UBS Morning Update — dot leaders (Nasdaq: TICK)</option>
+                  <option value="loan_bmo">BMO Left Lead — re-price + add-on (“TICK” or the “Company”)</option>
+                  <option value="loan_citi_reprice">Citi Loan Repricing — “from” margin (NYSE: TICK)</option>
                 </select>
                 <div className="field-hint">Recipient is set in Settings → Email. Sends via Outlook Classic.</div>
               </div>

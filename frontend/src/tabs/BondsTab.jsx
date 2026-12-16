@@ -135,7 +135,8 @@ export default function BondsTab({ config, activeEnvName, prefill, onPrefillCons
           <div className="field">
             <label>Coupon type</label>
             <select value={couponType} onChange={e => setCouponType(e.target.value)}>
-              <option value="">random — Fixed or Float</option>
+              <option value="">random per deal — Fixed or Float</option>
+              <option value="Mixed">Mixed — Fixed ladder + one Float tranche per deal</option>
               <option value="Fixed">Fixed</option>
               <option value="Float">Float — benchmark + spread</option>
               <option value="Prelim">Prelim — no pricing</option>
@@ -145,8 +146,15 @@ export default function BondsTab({ config, activeEnvName, prefill, onPrefillCons
                 Prelim leaves the issuance <strong>unassigned</strong> in the app, and IPTs
                 are sent blank. Every tranche of every deal in the run is affected.
               </div>
-            ) : (
+            ) : couponType === 'Mixed' ? (
+              <div className="field-hint">
+                each multi-deal gets a Float twin of its shortest Fixed tranche (same tenor
+                and maturity, as in the Oracle sample); single deals draw Fixed or Float
+              </div>
+            ) : couponType ? (
               <div className="field-hint">applies to every tranche in the run</div>
+            ) : (
+              <div className="field-hint">each deal draws one type for all its tranches</div>
             )}
           </div>
 
@@ -192,6 +200,7 @@ export default function BondsTab({ config, activeEnvName, prefill, onPrefillCons
                   <option value="bond_colon">Compact colon-inline, per-tenor blocks (Amazon CAD)</option>
                   <option value="bond_inline">Inline single-line rows + IPTs header (SMBC)</option>
                   <option value="bond_narrative">Investor-call narrative + stacked table (SpaceX)</option>
+                  <option value="bond_benchmark">Benchmark grid — deal rows span tranche columns, size as Benchmark (Oracle)</option>
                 </select>
                 <div className="field-hint">Recipient is set in Settings → Email. Sends via Outlook Classic.</div>
               </div>

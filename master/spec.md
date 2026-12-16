@@ -9,6 +9,7 @@ A unified test data utility for the Genesis Global TrOWE Primary Bond Issuance (
 - **Interest capture** — generates and posts `EVENT_INTEREST_CAPTURE` events (common to both bonds and loans)
 - **TIG orders** — generates and posts `EVENT_TIG_CREATE_ORDER` events (a different client's order-creation flow; see §16)
 - **CSV / Excel upload** — reads an uploaded CSV or Excel file and posts each row as an `EVENT_NEW_ISSUANCE_DATA` payload, with fixed-delay or simulation (time-replay) timing
+- **LGIM client — tranche status lifecycle** *(specified 2026-12-16, all questions answered; not built)*: insert a deal at any Bloomberg source status, then publish full-tranche updates to the same tranches (re-sending `ISSUANCE_DATA_KEY`) at later statuses; `REQ_DEAL_INFORMATION` shows the platform's view. See §22
 
 ---
 
@@ -171,7 +172,7 @@ POST https://{host_name}/gwf//event_new_issuance_data
 | `tranches_per_multi` | list[int] | [3, 8] | Tranche count per multi-deal (cycles through list) |
 | `sleep_ms` | int | 100 | Milliseconds to sleep between requests |
 | `currency` | string | — | Force every generated tranche into this currency (optional; blank = random per tranche) |
-| `coupon_type` | string | — | `Fixed` \| `Float` \| `Prelim`; blank = the engine's own draw (see §5.2.1) |
+| `coupon_type` | string | — | `Fixed` \| `Float` \| `Prelim` \| `Mixed`; blank = the engine's own draw, one type per deal (see §5.2.1) |
 | `dry_run` | bool | false | Generate payloads but do not authenticate or POST |
 
 When `currency` is supplied, both `CURRENCY_CODE` and `TRANCHE_CURRENCY` on every tranche are set to that value instead of being drawn from `ref.currencies`.
@@ -180,14 +181,29 @@ When `currency` is supplied, both `CURRENCY_CODE` and `TRANCHE_CURRENCY` on ever
 
 Blank — the default — leaves the historical behaviour untouched: `_build_tranche` draws
 `Fixed`/`Float` **per tranche** for single deals, and `_build_multi` draws **once per deal** so a
-multi-tranche deal is uniform. Choosing a value pins every tranche in the run, including every
-tranche of every multi-deal.
+multi-tranche deal is uniform. Blank therefore randomises **deal to deal** (one deal Fixed, the next
+two Float), never within a deal. `Fixed`/`Float`/`Prelim` pin every tranche in the run, including
+every tranche of every multi-deal.
+
+**`Mixed`** (added 2026-09-30) is the within-deal case, modelled on Format 1 (Oracle: seven Fixed
+tranches plus a 3y Floating note beside the 3y Fixed one, same maturity). A multi-deal of *n* tranches
+draws *n − 1* tenors as usual, all `Fixed`, then adds **one `Float` tranche that twins the shortest
+tenor**, placed right after it. Same tenor, same shared settle, so the same `MATURITY_DATE`; its own
+CUSIP/ISIN. Exactly one floater, always at the short end, because that is where FRNs sit in a real
+IG deal. Random `Fixed`/`Float` per tranche was rejected: it gives 30y floaters and all-Float
+"mixed" deals. A single-tranche deal cannot be mixed, so under `Mixed` it draws as blank does.
+
+The twin shares ticker, currency and tenor with its Fixed sibling, so comparison pairing (§18.7)
+relies on the identifier key. Every format except `bond_colon` prints CUSIP/ISIN. `bond_colon` falls
+back to ticker+currency+tenor, which is **ambiguous** for the twins (flagged `ambiguous`) and pairs
+them in row order.
 
 `COUPON_TYPE` drives `IPTS`, which is derived and never drawn independently:
 
 | `coupon_type` | `COUPON_TYPE` | `IPTS` |
 |---|---|---|
 | blank | `Fixed` or `Float` | as below, per the draw |
+| `Mixed` | `Fixed` on the ladder, `Float` on the short-end twin | per tranche, as below |
 | `Fixed` | `Fixed` | rate range from `ipts.csv`, e.g. `3.25%-3.50%` |
 | `Float` | `Float` | `{benchmark} + {60..180}bps`, benchmark by currency |
 | `Prelim` | `Prelim` | **empty string** — Prelim carries no pricing |
@@ -198,7 +214,7 @@ classify, so it is never the default; the UI shows an amber warning while it is 
 `COUPON_TYPE` is the only field that changes, and nothing else in the payload is conditioned on it.
 
 Unrecognised values log a `warn` and fall back to the random draw rather than failing the run.
-Emails print `Prelim` verbatim in all five bond formats, and expectation capture (§18) stores
+Emails print `Prelim` verbatim in all six bond formats, and expectation capture (§18) stores
 `coupon_type = 'Prelim'` with `ipts`, `benchmark_for_pricing` and `coupon_index` all NULL —
 `_r_benchmark` parses the now-empty IPTS and yields nothing.
 
@@ -208,6 +224,13 @@ Emails print `Prelim` verbatim in all five bond formats, and expectation capture
 `SERVICE_NAME`: `ISSUANCE_EVENT_HANDLER`
 
 Key `DETAILS` fields: `ISSUER_NAME`, `ISSUER_TICKER`, `PRELIMINARY_SECURITY_TENOR`, `CURRENCY_CODE`, `COUPON_TYPE`, `IPTS`, `BOND_CLASS`, `REGISTRATION_TYPE`, `TRANCHE_STATUS`, SEC identifiers (ISIN/CUSIP/FIGI).
+
+`PRELIMINARY_SECURITY_TENOR` is `<n>Y` and `<n>` may be **fractional**. Single deals draw from
+3/5/7/10. Multi-deals draw distinct tenors from 2, 3, 4, 5, **5.5**, 6, 7, **7.5**, 8, 9, 10, 12,
+**12.5**, 15, 20, 30 (then 31, 32, … past 16 tranches), so a multi-deal can carry `5.5Y`. The maturity is
+settle + `365.25 × n` days, emails print `5.5 Year`, and `bond_colon`'s subject prints `5.5s`.
+Until 2026-09-30 the tenor was truncated with `int()`, so `5.5` was sent as `5Y` and could collide
+with a real 5y tranche.
 
 ### 5.4 Reference data
 
@@ -818,17 +841,23 @@ Bond formats are **structural** layouts catalogued from the POC samples (Format 
 | Bonds | `bond_colon` | Compact `Label: value` header (`Issuer:/Syndicate:/Pricing:/Settlement:`) + a repeated per-tenor block (`Tenor:/Size:/Maturity:/Spread to Curve:`). Format 4 (Amazon CAD). The `Issuer:` line was added 2026-08-06 — without a ticker no row can be matched (§18.7) |
 | Bonds | `bond_inline` | `*** IPTs: … ***` header, per-tranche one-liners, then `Label value value …` rows on a single line each. Format 8 (SMBC) |
 | Bonds | `bond_narrative` | Investor-call / mandate narrative (rated…, has mandated…, offering across tenors…) followed by the stacked table. Format 7 (SpaceX) |
-| Loans | `loan_jpm` (default) | JPM Loan Launch — `COMPANY:/BORROWER:/BUSINESS:/UOP:/CALL PROTECTION:/EXPECTED RATINGS:` |
-| Loans | `loan_barclays` | Barclays Lead Left / Calendar — Borrower/Facility/UOP + `*** COMMITMENTS DUE … ***` + SyndTrak footer |
-| Loans | `loan_citi` | Citi Loan — `Borrower:/Facility:`, Priced/Launched |
-| Loans | `loan_rbc` | RBC Debut TLB — narrative intro + Business/Sponsor/Ratings/UoP/Maturity |
+| Bonds | `bond_benchmark` | One bordered grid (label │ T1 │ T2 …) with the **deal-level rows spanning every tranche column** and interleaved in the sample's order (Issuer/Ticker, Tenor, Total Size, IPT, Ratings, …, Cusip, ISIN). **Total Size is always `USD Benchmark`** — no amount is printed anywhere, so `total_issued_amount` is not in `rendered_fields` and is not scored (§18.6). Book Runner(s) and Optional Redemption are per tranche. Format 1 (Oracle 8-tranche). Added 2026-09-30 |
+| Loans | `loan_jpm` (default) | JPM Loan Launch — upper-case `COMPANY:/BORROWER:/BUSINESS:/UOP:/FACILITY:/TENOR:/PRICING:/…/TIMING:`. **Ticker inside the BUSINESS prose**, exchange-prefixed with no space: `X (NYSE:TICK) is …` (the Hilton `(NYSE:HGV)` sample). Aligned to the QTS sample 2026-10-13: tenor in its own `TENOR:` row (FACILITY is size + lien + `Term Loan B`), `Corp:`/`Fac:` ratings with outlooks (the Hilton calendar shape), dates as `Wednesday 07/08`, SyndTrak note at the foot |
+| Loans | `loan_barclays` | Barclays Lead Left — **ticker in parentheses after the name** in subject and header, `… TERM LOAN – X (TICK)***` (the DwyerOmega `(DWROMG)` sample) + `*** COMMITMENTS DUE … ***` |
+| Loans | `loan_citi` | Citi Loan Priced/Launched — `Borrower:/Facility:/Size:/…`, CUSIP when Priced. The Citi samples print no ticker, so it **borrows the UBS Borrower-line shape**, `X (NYSE: TICK)` |
+| Loans | `loan_rbc` | RBC Debut TLB — narrative intro + labelled block. **Ticker is the deal's defined short name**: `Company: X ("TICK")`, subject `TLB: TICK` (the Ryan `Ryan LLC ("Ryan")` sample) |
+| Loans | `loan_ubs` | UBS Morning Update — dot-leader labels (`Borrower.......`), **ticker on the Borrower line**, `X (Nasdaq: TICK)` (the Celsius `(Nasdaq: CELH)` sample). Added 2026-09-25 |
+| Loans | `loan_bmo` | New BMO Left Lead Loan — a **re-price + add-on**: subject/title tag `(RE-PRICE+ADD-ON)` (`(ADD-ON)` when no tranche has `REPRICING`), `Borrower: X (“TICK” or the “Company”)` — **the ticker is the defined name** (the STA `(“STA” or the “Company”)` sample) — then `Sponsors:/Facility:/Maturity:/Call Protection:/Existing Ratings:/Pricing:/Use of Proceeds:/Financial Covenant:/Arrangers:/Business:/Lender Call:`. Facility lists each payload tranche as `New $200mm Add-On … Term Loan B (fungible)`; the sample's `Existing $867 million` line is **not** printed (the payload has no existing tranche). Pricing adds `Existing TLB: S+n` (see below). Added 2026-10-13 |
+| Loans | `loan_citi_reprice` | New Citi Loan: X - Repricing — states what *changed*: `Margin: S+225 (from S+250)`, `SOFR Floor: 0.00% (same as existing)`, `Guarantors:`/`Security:` `Same as existing Term Loan B due YYYY`, `Amortization: 1.00% per annum`, and two deadlines (existing lenders 5:00 PM ET the day before, new lenders 12:00 PM ET). The Karman sample prints no ticker, so it takes `loan_citi`'s Borrower-line shape, `X (NYSE: TICK)`. Fixed-rate tranches print no floor and no `from`. Added 2026-10-13 |
+
+**Prior margin (`from S+250`, `Existing TLB: S+250`).** The loan payload carries one margin and no history, so a repricing's prior margin is the payload `SPREAD` **+ 25bps**, template-invented like the floor and call-protection pools. A parser must not store it as the tranche's spread. **Loan money is never bare:** a currency with no symbol prints `SGD 750mm`, not `750mm` (all loan formats, 2026-10-13).
 
 ### 17.4 Field mapping and gap-filling
 
 The generators already produce most fields (issuer, ratings, spread/margin, tenor, maturity, sponsor, business, use of proceeds; loans' `COMMIT_DATE` → "Commitments due"). Fields the payload has no source for are filled two ways:
 
 - **Boilerplate** — a fixed canned string, identical on every email (denominations `2,000 x 1,000`, timing `Today's Business`, listing venue, disclaimer). See `_BOILERPLATE`.
-- **Random pool** — one value picked from a small realistic list each run: Optional Redemption, Ranking, Use of Proceeds, Sale-into-Canada, settlement `T+n`, plus the loan pools (Call Protection, floor, OID). See `_POOLS`.
+- **Random pool** — one value picked from a small realistic list each run: Optional Redemption, Use of Proceeds, Sale-into-Canada, settlement `T+n`, plus the loan pools (Call Protection, floor, OID). See `_POOLS`. Ranking is **not** a pool: it prints the payload's `BOND_SENIORITY`, and a multi-tranche deal shares one seniority, bookrunner set, registration type and settlement date, since the email prints them once (2026-09-25).
 
 Each generated bond email opens with a `TD — <note>` desk lead line and ends with a **generic placeholder signature** (`PBI Test Desk` — not a real person) followed by the disclaimer. `ISSUER_RATING` (a combined `Baa2/BBB/BBB-` string) is split into per-agency `Moody's/S&P/Fitch` lines.
 
@@ -4512,3 +4541,691 @@ every level (envelope, DETAILS, SERIES, TRANCHE, SECURITY) with the single §21.
 `EVENT_CREATE_NEW_MUNIS_ISSUANCE`'s wire acceptance, the §21.3.5 omission and every vocabulary value
 remain unconfirmed. First live run should use `deals=1, series_per_deal=1, maturities_per_series=2`
 in dry-run, then live.
+
+---
+
+## 22. LGIM Client — Tranche Status Lifecycle (insert, then update)
+
+> **Status (2026-12-16):** specified, with four rounds of questions answered the same day
+> (§22.12–§22.15). Nothing is built. **Buildable:** no question is open. What remains is the
+> §22.7 research run (R10). Its output decides which fields carry values at each status; it does
+> not affect the payload's shape, the reference data or the store. §22.16 sets the build order.
+> **Decided** = the user's answer; **Fact** = read off a named source file; **Proposed** = not yet
+> agreed (only the §22.8–§22.10 design proposals remain).
+
+### 22.1 Purpose
+
+**LGIM** is a second client on the same PBI product, with its own field set and its own test
+criteria. Its main new requirement is the **tranche lifecycle**: every tranche carries a
+`TRANCHE_STATUS`. As Bloomberg source deal statuses arrive, the platform updates the tranche's
+**deal status** and **book status**.
+
+Every tool in this utility so far is **insert-only**. LGIM testing needs two things: create a deal
+at a chosen status, then publish updates to the **same deal / tranches / securities** at will. The
+user pushes each update and may skip steps.
+
+**Decided:** LGIM gets **its own tab, `LGIM`** (the name can change later). The T. Rowe Bonds tab
+and its email and expectation paths stay untouched. No email generation (§17) and no expectation
+capture / compare (§18) for now.
+
+### 22.2 Status lifecycle
+
+**Decided** — the mapping table (user, 2026-12-16), verbatim:
+
+| `datasource_id` | `source_deal_status` | `normalised_deal_status` | `normalised_book_status` | `state_progression` |
+|---|---|---|---|---|
+| BBG | MANDATE | Investor Call | Pending | 1 |
+| BBG | REVISED TALK | Talk | Pending | 2 |
+| BBG | TALK | Talk | Pending | 2 |
+| BBG | IPT | Announced | Book Open | 3 |
+| BBG | NEW DEAL | Announced | Book Open | 3 |
+| BBG | REVISED GUIDANCE | Update | Book Open | 4 |
+| BBG | FINAL SPREAD | Update | Book Open | 4 |
+| BBG | FINAL GUIDANCE | Update | Book Open | 4 |
+| BBG | GUIDANCE | Update | Book Open | 4 |
+| BBG | FINAL TERMS | Final Terms | Book Open | 5 |
+| BBG | LAUNCH | Final Terms | Book Closed | 6 |
+| BBG | ALLOCATION OUT | Allocated | Book Closed | 7 |
+| BBG | PRICED | Pricing | Book Closed | 8 |
+
+**Decided — what is sent.** `TRANCHE_STATUS` carries the **source** status: one of the 13 values in
+column 2, spelled exactly as shown (upper case, with spaces). The platform derives the normalised
+deal status and the book status; the utility never sends either.
+
+**Decided — transitions:**
+
+- **Forward by `state_progression`.** Steps can be skipped. The insert can start at any status.
+- **Within a stage there is an order:** `GUIDANCE` → `REVISED GUIDANCE` → `FINAL GUIDANCE` (R3).
+  So progress is not just the stage number but a position in a sequence.
+- **One status per deal.** Tranches can differ in real life, but those are edge cases. In this
+  tool an update sets **the same status on every tranche of the deal** (R4).
+- **A backward move is allowed, with a warning** that it will not work on the app (R5). The tool
+  never blocks it.
+- **Re-sending the current status also warns** (S6).
+- **`IPT` and `NEW DEAL` can both arrive.** Either one sets the deal to `Announced`, and the second
+  leaves it there (S6).
+- **`FINAL SPREAD` comes with or after `FINAL GUIDANCE`**; the user says the order "won't make a
+  lot of difference" (S6).
+
+**Decided — the sequence the warning uses** (R3, S6). Statuses in one row share a position:
+
+| Pos | Status | Stage |
+|---|---|---|
+| 1 | MANDATE | 1 |
+| 2 | TALK | 2 |
+| 3 | REVISED TALK | 2 |
+| 4 | IPT · NEW DEAL | 3 |
+| 5 | GUIDANCE | 4 |
+| 6 | REVISED GUIDANCE | 4 |
+| 7 | FINAL GUIDANCE · FINAL SPREAD | 4 |
+| 8 | FINAL TERMS | 5 |
+| 9 | LAUNCH | 6 |
+| 10 | ALLOCATION OUT | 7 |
+| 11 | PRICED | 8 |
+
+**Rule:** warn when the target is **the same status** as the current one, or when its **position is
+lower**. `IPT` → `NEW DEAL` and `FINAL GUIDANCE` → `FINAL SPREAD` do not warn, which follows the
+user's answers. **Decided (T4):** the reverse moves (`NEW DEAL` → `IPT`, `FINAL SPREAD` →
+`FINAL GUIDANCE`) don't warn either, because the two statuses share a position.
+
+**Fact — the platform's two statuses pin the stage exactly.** The 8 stages map to 8 *distinct*
+`(deal status, book status)` pairs. `Final Terms` appears at both stage 5 and stage 6, but with
+`Book Open` at 5 and `Book Closed` at 6. So the lookup (§22.4.2), which returns both statuses, gives
+the platform's **stage**. It cannot give the **position within a stage**, because `Update` covers
+four statuses. That position is known only from what this tool last sent (§22.8).
+
+**This differs from Bonds today.** `bonds_engine._build_tranche` sends a random *normalised* value
+(`Announced` / `Update` / `Allocated`) on an insert-only deal.
+
+### 22.3 Workflow, endpoint, auth, host, and how an update finds its tranche
+
+```
+1. INSERT   create a deal: N tranches + their securities, at any starting status
+2. UPDATE   pick the deal → pick a target status → publish the full tranche again, every tranche
+            of the deal; repeat at will, skipping steps as wanted
+   LOOKUP   GET REQ_DEAL_INFORMATION by issuer name — the platform's view of the deal (§22.4)
+```
+
+**Decided:**
+
+| Topic | Answer |
+|---|---|
+| Insert and update endpoint | **The same:** `EVENT_NEW_ISSUANCE_DATA`, the Bonds endpoint (§5.1) |
+| Payload | **The existing Bonds payload plus the new fields** (§22.5) |
+| Update content | The **full tranche**, every time |
+| Control | The insert is its own action. The user pushes each update individually and can skip a step |
+| User | **`TRPUser` for everything**: auth, insert, update, lookup (password "the usual one", not recorded here) |
+| Host | **A separate LGIM host**, entered by the user in Settings |
+
+**Decided (R1) — identifying the target.** The user named two routes:
+
+- **`ISSUANCE_DATA_KEY`.** Re-sending the insert's own key updates the tranche. The user verified
+  this in Postman, with `"ISSUANCE_DATA_KEY": "BBG:BBGMA9ETCQX7-F"`. The Bonds generator makes
+  this key at insert time (`BBG:<FIGI>-F`), so a tranche **created by this tool** can be updated
+  with no lookup at all.
+- **`ISSUANCE_KEY` / `DEAL_ID`.** These are the platform's ids from the lookup: `ISSUANCE_KEY` for
+  tranche updates, `DEAL_ID` for deal-level attributes. The lookup does **not** return
+  `ISSUANCE_DATA_KEY`, so this is the only route for a deal the tool did not create.
+
+**Decided (S2):** the tool updates **only deals it created**, by re-sending `ISSUANCE_DATA_KEY`.
+Deal-level fields never change between updates (§22.6), so `DEAL_ID` is not needed.
+`ISSUANCE_KEY` / `DEAL_ID` are not sent. Updating deals the tool did not create is out of scope.
+
+### 22.4 Deal lookup API — `REQ_DEAL_INFORMATION`
+
+#### 22.4.1 Request
+
+From the user's screenshot (2026-12-16):
+
+```
+GET https://{host_name}/gwf/REQ_DEAL_INFORMATION?REQUEST.ISSUER_NAME=FIRST EAGLE INVESTMENTS
+```
+
+It uses a single `/gwf/`, like TIG Orders (§16.1), and is built with `engines/url_utils.join_url`
+(§4.1.1). All parameters are optional filters:
+
+| Parameter | Example in screenshot |
+|---|---|
+| `REQUEST.DEAL_ID` | `ad4150f0-d7f4-4005-a4dc-9cfc752fff41MDLO1` |
+| `REQUEST.FROM_DATE` / `REQUEST.TO_DATE` | `21-09-2026` / `25-09-2026` (`DD-MM-YYYY`) |
+| `REQUEST.SECTOR` | `Autos` |
+| `REQUEST.ASSET_CLASS` | `CORPORATE` |
+| `REQUEST.ISSUER_NAME` | `FIRST EAGLE INVESTMENTS` |
+| `REQUEST.TRANCHE_NAME` | `d28320bc-ff38-4adc-aac5-6d0df9d7d34fMTLO1` |
+| `REQUEST.INVESTOR_STATUS` | `OPEN` |
+
+**Proposed:** the token goes in a `SESSION_AUTH_TOKEN` header, as on the Bonds POST
+(`bonds_engine.py`, the `headers` dict). The first live call confirms it, since a wrong header
+fails loudly.
+
+**Its role, after R1 and S2:** it is **never needed to send** anything (§22.3). It is a
+read-only view. It shows the platform's **stage** for each tranche of a tool-created deal, so the
+user can see whether the app took the last update, and the warning can compare against what the
+app holds.
+
+#### 22.4.2 Response
+
+**Fact** — from `master/sample_response.json` (one deal, one tranche, one security):
+
+```
+MESSAGE_TYPE: REP_DEAL_INFORMATION      SOURCE_REF: <uuid>
+REPLY[]                                  ← list (1 here)
+  DEALS[]                                ← list: an issuer can have several deals
+    DEAL_ID, BBG_DEAL_ID, DEAL_ID_DATASOURCE, ISSUER_NAME, ISSUER_TICKER, … 40 deal fields
+    TRANCHES[]
+      ISSUANCE_KEY, TRANCHE_DISPLAY_NAME, CURRENCY_CODE, TENOR, MATURITY_DATE, … 60 tranche fields
+      TRANCHE_DETAILS { DEAL_STATUS, BOOK_STATUS, IPTS, GUIDANCE, CURRENT_LEVEL, EXCH_NAMES, … }
+      SECURITIES[]
+        ISSUANCE_SECURITY_ID, ISSUANCE_KEY, CUSIP, ISIN, FIGI
+        SECURITY_DETAILS { REGISTRATION_TYPE, REGULATION_SUBCATEGORY, SECURITY_TYPE }
+```
+
+| Path | Value | Note |
+|---|---|---|
+| `DEALS[].DEAL_ID` | `DID1797407728660` | `DID` + epoch ms, 2 ms before `DEAL_CREATED_ON`. Same as `BBG_DEAL_ID`. **Not** the `…MDLO1` form that the screenshot's `REQUEST.DEAL_ID` shows |
+| `TRANCHES[].ISSUANCE_KEY` | `4af0c085-…-752417802c4e` | Plain UUID; repeated on each `SECURITIES[]` entry |
+| `SECURITIES[].ISSUANCE_SECURITY_ID` | `b3c6a6a0-…ISLO1` | UUID + `ISLO1` |
+| `TRANCHE_DETAILS.DEAL_STATUS` / `BOOK_STATUS` | `Announced` / `Book Open` | Stage 3 (§22.2) |
+| `TRANCHES[].TRANCHE_STATE` | `null` | The source status is **not** returned |
+| `TRANCHE_DETAILS.CURRENT_LEVEL` | `REVISED_GUIDANCE` | A field *name*, not a level, at stage 3 and with `REVISED_GUIDANCE` itself absent. Unexplained |
+| `TRANCHE_DETAILS.GUIDANCE` | `7.35%` | Bonds never sends `GUIDANCE`. This is the user's Postman update (R1) |
+| `DEALS[].TOTAL_ISSUANCES` | `23` | `TRANCHES[]` has 1 entry. Unexplained |
+| `SECURITIES[]` | 1 entry, `REGISTRATION_TYPE` / `SECURITY_TYPE` `144A` | A 144A tranche has one security |
+| — | no `ISSUANCE_DATA_KEY` anywhere | So the lookup cannot drive the `ISSUANCE_DATA_KEY` route |
+
+The sample deal (`FIRST EAGLE INVESTMENTS`, `BND_BANK` ANZ, `BOOKRUNNERS` `BofA/Mizuho/Goldman
+Sachs`, `BOND_SENIORITY` `Junior Subordinated`) matches the Bonds generator's pools. The Bonds
+reference CSV holds `FIRST EAGLE INVESTMENTS,TBD`, and the platform shows ticker `FEIT`, which is
+consistent with the ticker minter replacing a `TBD`.
+
+**Fact — the lookup returns 29 of the 63 generated fields** (§22.5.3), and **not** these 34:
+`AMT_OUTSTANDING`, all 8 BICS fields, `CALC_TYP`, `CAPITAL_CONTINGENT_SECURITY`, all 8
+Classification fields, `CNTRY_OF_DOMICILE`, `CNTRY_OF_INCORPORATION`, `ERISA`,
+`INFLATION_LINKED_INDICATOR`, `REFIX_FREQ`, `RESET_IDX`, `RTG_FITCH`, `RTG_MDY_ISSUER`,
+`RTG_MOODY`, `RTG_SP`, `FINAL_GUIDANCE`, `REVISED_GUIDANCE`, `SEC_REGISTERED_SECURITY`,
+`REG_RIGHTS`, `NACE_CLASS_NAME`. This drives §22.8.
+
+### 22.5 Fields
+
+#### 22.5.1 Sources
+
+| File | Read | What it gives |
+|---|---|---|
+| `master/Bloomberg Field Reference.xlsx` | all 4 tabs: Read Me; Field Summary (72); Enum Values (7,435 rows over 40 enumerated fields); All Properties (3,040) | Bloomberg type, length, enum list, sample, description |
+| `master/Genesis and BBG Field mapping.xlsx` | 1 sheet, 95 rows | Bloomberg field → **Genesis DB name**, Genesis UI name, **level** (Deal / Tranche / Security), and New/Existing in the app |
+| The user's R9 list (2026-12-16) | 73 names | The payload names: `ISSUANCE_SECURITY_ID` + the 72 fields |
+
+**Decided (R9): payload keys are the Genesis DB names**, exactly as listed. The app stores each
+field in a column of that name. The Bloomberg mnemonic only says where the real value comes from.
+Booleans are `TRUE`/`FALSE` and dates are epoch ms.
+
+#### 22.5.2 The 73 fields
+
+*Level* and *App* come from the mapping sheet. *Bonds today* means the key is already in the Bonds
+payload.
+
+| # | Payload field (Genesis DB name) | Bloomberg mnemonic | Level | App | Bloomberg type | Enum · returned as | Workbook sample | Bonds today | Generate |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | `ISSUANCE_SECURITY_ID` | same | Security | Existing | — | — | — | — | **never sent**: system-generated (S1) |
+| 2 | `AMT_OUTSTANDING` | same | Tranche | New | Real | — | `500000000.00` | — | yes |
+| 3 | `BICS_LEVEL_1_SECTOR_NAME` | same | Tranche | New | Long Character | 24 · description | `Financials` | — | yes |
+| 4 | `BICS_LEVEL_2_INDUSTRY_GROUP_NAME` | same | Tranche | New | Long Character | 112 · description | `Banking` | — | yes |
+| 5 | `BICS_LEVEL_3_INDUSTRY_NAME` | same | Tranche | New | Long Character | 98 · description | `Banking` | — | yes |
+| 6 | `BICS_LEVEL_4_SUB_INDUSTRY_CODE` | same | Tranche | New | Character | 272 · code | `14101010` | — | yes |
+| 7 | `CALC_TYP` | same | Tranche | New | Integer | 549 · code | `1; 21; 13` | — | yes |
+| 8 | `CAPITAL_CONTINGENT_SECURITY` | same | Tranche | New | Boolean | — | `N` | — | yes |
+| 9 | `CLASSIFICATION_LEVEL_1_NAME` | same | Tranche | New | Long Character | 23 · description | `Corporate` | — | yes |
+| 10 | `CLASSIFICATION_LEVEL_2_NAME` | same | Tranche | New | Long Character | 69 · description | `Financial Institutions` | — | yes |
+| 11 | `CLASSIFICATION_LEVEL_3_NAME` | same | Tranche | New | Long Character | 243 · description | `Banking` | — | yes |
+| 12 | `CLASSIFICATION_LEVEL_4_NAME` | same | Tranche | New | Long Character | 529 · description | `Banking` | — | yes |
+| 13 | `CNTRY_OF_DOMICILE` | same | Tranche | New | Character | 261 · code | `US; GB; DE` | — | yes |
+| 14 | `CNTRY_OF_INCORPORATION` | same | Tranche | New | Character | 261 · code | `US; GB; DE` | — | yes |
+| 15 | `DAY_COUNT` | `DAY_CNT` | Tranche | Existing | Integer | 74 · code | `5; 2; 1` | yes | yes |
+| 16 | `ERISA` | same | Tranche | New | Boolean | — | `Y` | — | yes |
+| 17 | `EXCH_NAMES` | same | Tranche | Existing | Bulk Format | — | `Bulk – 1 column (Exchange), one row pe…` | yes | yes |
+| 18 | `ICB_INDUSTRY_NAME` | same | Tranche | New | Long Character | 11 · description | `Financials` | — | **dropped** (Equity-only) |
+| 19 | `ICB_SECTOR_NAME` | same | Tranche | New | Long Character | 45 · description | `Banks` | — | **dropped** (Equity-only) |
+| 20 | `ICB_SUBSECTOR_NAME` | same | Tranche | New | Long Character | 174 · description | `Banks` | — | **dropped** (Equity-only) |
+| 21 | `ICB_SUPERSECTOR_NAME` | same | Tranche | New | Long Character | 20 · description | `Banks` | — | **dropped** (Equity-only) |
+| 22 | `INFLATION_LINKED_INDICATOR` | same | Tranche | New | Boolean | — | `N` | — | yes |
+| 23 | `IS_144A` | `144A_FLAG` | Security | Existing | Boolean | — | `Y` | — | yes |
+| 24 | `IS_REG_S` | same | Security | Existing | Boolean | — | `Y` | — | yes |
+| 25 | `MINIMUM_PIECE` | `MIN_INCREMENT` | Tranche | Existing | Real | — | `1000.0000` | yes | yes |
+| 26 | `MINIMUM_INCREMENT` | `MIN_PIECE` | Tranche | Existing | Real | — | `200000.0000` | yes | yes |
+| 27 | `REFIX_FREQ` | same | Tranche | New | Real | 49 · code | `4; 2; 12` | — | yes |
+| 28 | `RESET_IDX` | same | Tranche | New | Character | — | `SOFRRATE` | — | yes |
+| 29 | `RTG_FITCH` | same | Tranche | Existing | Character | 229 · description | `BBB+; A; AA-` | — | yes |
+| 30 | `RTG_MDY_ISSUER` | same | Deal | Existing | Character | 202 · description | `Baa1; A3; Aa2` | — | yes |
+| 31 | `RTG_MOODY` | same | Tranche | Existing | Character | 242 · description | `Baa1; A3; Aa2` | — | yes |
+| 32 | `RTG_SP` | same | Tranche | Existing | Character | 267 · description | `BBB+; A-; AA` | — | yes |
+| 33 | `ISSUER_COUNTRY` | `COUNTRY` | Deal | Existing | Character | 382 · code | `US; GB; DE` | yes | yes |
+| 34 | `COUPON` | `CPN` | Tranche | Existing | Real | — | `4.875` | — | yes |
+| 35 | `COUPON_TYPE` | `CPN_TYP` | Tranche | Existing | Character | 33 · description | `FIXED; FLOATING; ZERO COUPON` | yes | yes |
+| 36 | `TRANCHE_CURRENCY` | `CRNCY` | Tranche | Existing | Character | 431 · code | `USD; EUR; GBP` | yes | yes |
+| 37 | `FIGI` | `ID_BB_GLOBAL` | Security | Existing | Character | — | `BBG00Z7K3QD2` | via `SEC_*_FIGI` | yes |
+| 38 | `ISIN` | `ID_ISIN` | Security | Existing | Character | — | `XS2876543211` | via `SEC_*_ISIN` | yes |
+| 39 | `ISSUER_NAME` | `ISSUER` | Deal | Existing | Character | — | `ACME CAPITAL CORP` | yes | yes |
+| 40 | `ASSET_CLASS_TYPE` | `MARKET_SECTOR_DES` | Tranche | Existing | Character | 10 · description | `Corp; Govt; Mtge` | yes | yes |
+| 41 | `MATURITY_DATE` | `MATURITY` | Tranche | Existing | Date | — | `2034-03-15` | yes | yes |
+| 42 | `SECURITY_DES` | same | Tranche | Existing | Character | — | `ACME 4 7/8 03/15/34` | — | yes |
+| 43 | `ISSUER_TICKER` | `TICKER` | Deal | Existing | Character | — | `ACME` | yes | yes |
+| 44 | `CURRENT_TBOOK_SIZE` | `BOOK_SIZE` | Tranche | Existing | Bulk Format | — | `Bulk – 4 columns, e.g. 2026-12-10 / 25…` | — | **paused** |
+| 45 | `FINAL_GUIDANCE` | `FINL_GUIDNCE_STR_INITIAL_ISSNCE` | Tranche | New | Long Character | — | `T+105` | — | yes |
+| 46 | `GUIDANCE` | `GUIDNCE_STR_FOR_INITIAL_ISSUANCE` | Tranche | Existing | Long Character | — | `T+115 (+/-5)` | — | yes |
+| 47 | `IPTS` | `IPT_STR_FOR_INITIAL_ISSUANCE` | Tranche | Existing | Long Character | — | `T+135 area` | yes | yes |
+| 48 | `CURRENT_LEVEL` | `LATEST_LEVEL_STRING` | NA | Existing | Character | — | `T+105` | yes (`""`) | yes |
+| 49 | `REVISED_GUIDANCE` | `RVSD_GUIDNCE_STR_INITIAL_ISSNCE` | Tranche | New | Long Character | — | `T+110 (+/-2)` | — | yes |
+| 50 | `CALL_INDICATOR` | `CALLABLE` | Tranche | Existing | Boolean | — | `Y` | — | yes |
+| 51 | `FIRST_CALL_DATE` | `FIRST_CALL_DT_ISSUANCE` | Tranche | Existing | Date | — | `2033-12-15` | — | yes |
+| 52 | `IS_PERPETUAL` | same | Tranche | Existing | Boolean | — | `N` | yes | yes |
+| 53 | `PRELIMINARY_SECURITY_TENOR` | same | Tranche | Existing | Character | — | `10Y` | yes | yes |
+| 54 | `REGISTRATION_TYPE` | `REGULATORY_REGISTRATION_TYPE` | Security | Existing | Character | 5 · description | `SEC Registered; 144a; RegS & 144a` | yes | yes |
+| 55 | `SEC_REGISTERED_SECURITY` | same | Security | Existing Extension | Boolean | — | `N` | — | yes |
+| 56 | `REG_RIGHTS` | same | Security | New | Boolean | — | `N` | — | yes |
+| 57 | `BENCHMARK_FOR_PRICING` | same | Tranche | Existing | Character | — | `T 4 1/4 11/15/34` | — | yes |
+| 58 | `EXPECTED_PRICING_DATE` | `EXPECTED_PX_DT` | Tranche | Existing | Date | — | `2026-12-17` | — | yes |
+| 59 | `CALC_TYP_DES` | same | Tranche | Existing | Character | 549 · description | `STREET CONVENTION; FLOAT RATE NOTE; ST…` | — | yes |
+| 60 | `BICS_LEVEL_1_SECTOR_CODE` | same | Tranche | New | Character | 24 · code | `14` | — | yes |
+| 61 | `BICS_LEVEL_2_INDUSTRY_GROUP_CODE` | same | Tranche | New | Character | 112 · code | `1410` | — | yes |
+| 62 | `BICS_LEVEL_3_INDUSTRY_CODE` | same | Tranche | New | Character | 98 · code | `141010` | — | yes |
+| 63 | `BICS_LEVEL_4_SUB_INDUSTRY_NAME` | same | Tranche | New | Long Character | 272 · description | `Diversified Banks` | — | yes |
+| 64 | `CLASSIFICATION_LEVEL_1_CODE` | same | Tranche | New | Character | 23 · code | `C` | — | yes |
+| 65 | `CLASSIFICATION_LEVEL_2_CODE` | same | Tranche | New | Character | 69 · code | `CC` | — | yes |
+| 66 | `CLASSIFICATION_LEVEL_3_CODE` | same | Tranche | New | Character | 243 · code | `CCA***` | — | yes |
+| 67 | `CLASSIFICATION_LEVEL_4_CODE` | same | Tranche | New | Character | 529 · code | `CCA` | — | yes |
+| 68 | `ICB_SUPERSECTOR_NUM` | same | Tranche | New | Integer | 20 · code | `3010` | — | **dropped** (Equity-only) |
+| 69 | `ICB_INDUSTRY_NUM` | same | Tranche | New | Integer | 11 · code | `30` | — | **dropped** (Equity-only) |
+| 70 | `ICB_SECTOR_NUM` | same | Tranche | New | Integer | 45 · code | `301010` | — | **dropped** (Equity-only) |
+| 71 | `ICB_SUBSECTOR_NUM` | same | Tranche | New | Integer | 174 · code | `30101010` | — | **dropped** (Equity-only) |
+| 72 | `NACE_CLASS_NAME` | same | Deal | New | Long Character | 651 · description | `Other monetary intermediation; Central…` | — | yes |
+| 73 | `ID_BB_COMPANY` | same | Deal | Existing | Integer | — | `123456` | — | yes |
+
+#### 22.5.3 Scope and value formats
+
+**Decided — generated: 63 fields.** That is 73 minus the 8 `ICB_*` fields (Bloomberg yellow key
+**Equity** only; Q16, R7), minus `CURRENT_TBOOK_SIZE` (paused, Q7), minus `ISSUANCE_SECURITY_ID`
+(**system-generated, never sent**, S1). They are **added to** the existing Bonds payload (Q2), and
+every Bonds key stays. By level: 6 deal, 49 tranche, 7 security, plus `CURRENT_LEVEL`, which the
+sheet marks *not needed on the UI*. The 22 `DER_*` fields are not sent (S3, §22.5.4).
+
+**Decided — securities and identifiers (S1, R2):**
+
+- **The existing per-security mechanism stays as it is.** The `SEC_144A_*` / `SEC_REGS_*` bundle
+  (`_ISIN`, `_CUSIP`, `_FIGI`, `_TICKER`) is unchanged, and `REGISTRATION_TYPE: 144A/Reg S` still
+  yields two securities, each with its own ISIN / FIGI / CUSIP.
+- **Flat `ISIN`, `FIGI` and `CUSIP` are sent as well**, as Bloomberg sends them. `CUSIP` is not
+  in the 73, so it is a 64th key. **Decided (T1):** on a single-security tranche (`144A` or
+  `Reg S`) they repeat that security's `SEC_*` values; on a `144A/Reg S` tranche they carry the
+  **144A** security's values (`SEC_144A_ISIN` / `_FIGI` / `_CUSIP`).
+- **`IS_144A`, `IS_REG_S`, `REG_RIGHTS` and `SEC_REGISTERED_SECURITY`** are **sent now, as flat
+  keys**, with no new prefixed keys (T1). Their values follow `REGISTRATION_TYPE`:
+
+  | `REGISTRATION_TYPE` | `IS_144A` | `IS_REG_S` | `SEC_REGISTERED_SECURITY` | `REG_RIGHTS` |
+  |---|---|---|---|---|
+  | `144A` | `TRUE` | `FALSE` | `FALSE` | drawn once per tranche |
+  | `Reg S` | `FALSE` | `TRUE` | `FALSE` | drawn once per tranche |
+  | `144A/Reg S` | `TRUE` | `TRUE` | `FALSE` | drawn once per tranche |
+
+  `SEC_REGISTERED_SECURITY` is `FALSE` throughout, because 144A and Reg S are exemptions from SEC
+  registration.
+
+**Decided — kept although Bloomberg marks them non-Corp** (R7: drop only the Equity fields):
+
+- BICS L3 and L4 (Equity, Muni). They come from the Equity tree, like L1 and L2 (S4, §22.5.5).
+- `EXPECTED_PRICING_DATE` (Bloomberg `EXPECTED_PX_DT`, Equity). **Decided (S7): one value per
+  deal-tranche**, set at insert and re-sent unchanged on every update. **Decided (T3): the insert
+  date**, as UTC-midnight epoch ms. That reconciles R7 (*"the same data as on which the inserts
+  and updates are happening"*) with S7 (*"one value"*).
+
+**Decided — value formats** (Q7, R9):
+
+| Field | Format |
+|---|---|
+| `DAY_COUNT` | as Bonds: `Actual/Actual`, `ACT/360`, `30/360`, not the Bloomberg code |
+| `COUPON_TYPE` | as Bonds: `Fixed` / `Float` / `Prelim` (§5.2.1) |
+| `REGISTRATION_TYPE` | as Bonds: `Reg S` / `144A` / `144A/Reg S` |
+| `EXCH_NAMES` | as Bonds: one string from its pool |
+| `ASSET_CLASS_TYPE` | as Bonds: `Corporate` |
+| booleans | `"TRUE"` / `"FALSE"` |
+| dates | epoch ms |
+| `*_CODE` / `*_NAME`, `CALC_TYP` / `CALC_TYP_DES` | what the name says: the Bloomberg code, or the Bloomberg description |
+
+`REFIX_FREQ` is the one new field whose name does not settle the format. **Decided (T2): the
+Bloomberg code** (`4`, not `QUARTERLY`), as Bloomberg returns it. It is sent only on floaters
+(§22.5.5).
+
+#### 22.5.4 The 22 "LGIM Derived" fields — not sent
+
+The mapping sheet has 22 more rows, category *LGIM Dervied* [sic], with DB names `DER_*`.
+**Decided (S3): the app derives them; the utility sends nothing for them.** They are listed here
+so that nobody adds them later by mistake.
+
+| # | Payload field (Genesis DB name) | Mapping-sheet source | Level | UI name |
+|---|---|---|---|---|
+| D1 | `DER_BBG_IDX` | `LGIM_D_BBG_IDX` | Tranche | Derived Ratings - Bloomberg Index |
+| D2 | `DER_FITCH` | `LGIM_D_FITCH` | Tranche | Derived Ratings - Fitch |
+| D3 | `DER_MOODY` | `LGIM_D_MOODY` | Tranche | Derived Ratings - Moody |
+| D4 | `DER_SNP` | `LGIM_D_SNP` | Tranche | Derived Ratings - SNP |
+| D5 | `DER_ULT_PARENT_CODE` | `LGIM_ISSUER_CD` | Deal | Custom Issuer - Ultimate Parent Code |
+| D6 | `DER_ULT_PARENT_NAME` | `LGIM_ISSUER_NAME` | Deal | Custom Issuer - Ultimate Parent Name |
+| D7 | `DER_BBGC1_CODE` | `LGIM_BBGC_Code_1` | Tranche | Custom BBG Derived Classification 1 Code |
+| D8 | `DER_BBGC2_CODE` | `LGIM_BBGC_Code_2` | Tranche | Custom BBG Derived Classification 2 Code |
+| D9 | `DER_BBGC3_CODE` | `LGIM_BBGC_Code_3` | Tranche | Custom BBG Derived Classification 3 Code |
+| D10 | `DER_BBGC4_CODE` | `LGIM_BBGC_Code_4` | Tranche | Custom BBG Derived Classification 4 Code |
+| D11 | `DER_BBG_Classification_Name_1` | `LGIM_BBG_Classification_Name_1` | Tranche | Custom BBG Derived Classification 1 Name |
+| D12 | `DER_BBG_Classification_Name_2` | `LGIM_BBG_Classification_Name_2` | Tranche | Custom BBG Derived Classification 2 Name |
+| D13 | `DER_BBG_Classification_Name_3` | `LGIM_BBG_Classification_Name_3` | Tranche | Custom BBG Derived Classification 3 Name |
+| D14 | `DER_BBG_Classification_Name_4` | `LGIM_BBG_Classification_Name_4` | Tranche | Custom BBG Derived Classification 4 Name |
+| D15 | `DER_ICBD1_CODE` | `LGIM_ICBD_Code_1` | Tranche | Custom ICB Derived Classification 1 Code |
+| D16 | `DER_ICBD2_CODE` | `LGIM_ICBD_Code_2` | Tranche | Custom ICB Derived Classification 2 Code |
+| D17 | `DER_ICBD3_CODE` | `LGIM_ICBD_Code_3` | Tranche | Custom ICB Derived Classification 3 Code |
+| D18 | `DER_ICBD4_CODE` | `LGIM_ICBD_Code_4` | Tranche | Custom ICB Derived Classification 4 Code |
+| D19 | `DER_ICBD_Classification_Name_1` | `LGIM_ICBD_Name_1` | Tranche | Custom ICB Derived Classification 1 Name |
+| D20 | `DER_ICBD_Classification_Name_2` | `LGIM_ICBD_Name_2` | Tranche | Custom ICB Derived Classification 2 Name |
+| D21 | `DER_ICBD_Classification_Name_3` | `LGIM_ICBD_Name_3` | Tranche | Custom ICB Derived Classification 3 Name |
+| D22 | `DER_ICBD_Classification_Name_4` | `LGIM_ICBD_Name_4` | Tranche | Custom ICB Derived Classification 4 Name |
+
+#### 22.5.5 Facts from the two workbooks that constrain generation
+
+- **BICS has two code trees, and only one of them reaches level 4.** Both use the same level-1
+  names (*Financials* is `14` and `35`):
+  - The **`1x`/`2x` tree** carries every level-3/4 code (56 and 208 of them). It is Bloomberg's
+    **Equity** tree, and only 4 of its 19 level-2 codes are Corp-applicable. The workbook's own
+    sample chain (`14 › 1410 › 141010 › 14101010` *Diversified Banks*) is from this tree.
+  - The **`3x` tree** is **BICS Fixed Income**. It has 71 level-2 codes, all Corp-applicable, and
+    **no level 3 or 4**. The field description says so: *"For Pfd, Corp, Govt & M-Mkt securities,
+    this will return BICS Fixed Income values."*
+
+  **Decided (S4, option a): all four BICS levels come from the Equity tree**, as one consistent
+  chain per issuer (`14 › 1410 › 141010 › 14101010`). The client wants all four levels (Q17, R7),
+  and the Equity tree is the only one with a 4-level chain. The trade-off, accepted: a real
+  Bloomberg feed for a corporate bond would carry `3x` codes at L1/L2.
+- **The listed-companies `INDUSTRY` lines up one-to-one with Equity BICS level 1.** The Equity tree
+  has 11 level-1 sectors (`10`–`20`), and the file's GB rows use the 11 ICB industry names. Nine
+  match by name. The other two are `Telecommunications` → `10` *Communications* and
+  `Basic Materials` → `18` *Materials*. The US variant `Finance` → `14` *Financials*. So a real
+  company's L1 is **read off its row**, and L2–L4 are drawn within it. Only `Miscellaneous`,
+  blank-industry rows and existing-list issuers draw L1 too.
+- **The Corporate branch of "Classification" chains cleanly:** `C › CA/CB/CC` › 20 level-3 › 71
+  level-4 codes, with 0 orphans after stripping the `***` leaf marker (`CCA*** › CCA` *Banking*).
+  The orphans in the full list (7 at L3, 155 at L4) are all outside it.
+- **NACE** (`NACE_CLASS_NAME`, 651 values) has no code partner and no link to BICS in the workbook.
+  Matching it to the issuer's sector needs a mapping that the build authors.
+- `CALC_TYP` and `CALC_TYP_DES` are one enum (549 rows), so they are drawn as a pair.
+- **FIGI pattern:** `(BBG)[BCDFGHJKLMNPQRSTVWXYZ\d]{8}\d`, consonants and digits only.
+  `bonds_engine._gen_figi` draws from base-36, which includes vowels. The sample response's FIGI
+  `BBGVI70MXOW7` fails the pattern, and so does the user's Postman key `BBGMA9ETCQX7`. **Proposed:**
+  LGIM generates FIGIs to the pattern, and Bonds is not touched.
+- **The mapping sheet pairs `MIN_PIECE` and `MIN_INCREMENT` crossed:** `MIN_INCREMENT` →
+  `MINIMUM_PIECE` and `MIN_PIECE` → `MINIMUM_INCREMENT`. Every other row maps by meaning, and the
+  Bloomberg descriptions are unambiguous (minimum piece = smallest tradable amount, increment =
+  step above it). The user's view (S8): *"Could be"* an error. **It does not affect the utility,**
+  which writes Genesis keys by meaning. It is a point for the app's Bloomberg mapping, recorded
+  here and not tracked further. **Proposed:** LGIM draws the pair so that `MINIMUM_PIECE` ≥
+  `MINIMUM_INCREMENT`. Bonds draws them independently (`bonds_engine._build_tranche`), so it can
+  send a piece of `10000` with an increment of `100000`.
+- **Levels the app assigns that Bloomberg does not:** BICS, Classification, `CNTRY_*` and `ERISA`
+  are **Tranche** level in the app, but issuer properties in Bloomberg. The generator draws them
+  once per issuer (§22.6) and writes the same values on every tranche.
+
+**Proposed — consistency rules** (to be confirmed by the §22.7 research):
+
+- The registration flags (`IS_144A`, `IS_REG_S`, `SEC_REGISTERED_SECURITY`) are **decided** in
+  §22.5.3 (T1), and are no longer just proposals.
+- `RTG_MDY_ISSUER` = the Moody's part of the existing `ISSUER_RATING` (`Ba1/BB+/BB+` → `Ba1`).
+- `CALC_TYP`, `RESET_IDX` and `REFIX_FREQ` follow `COUPON_TYPE`: a floater has a reset index and a
+  reset frequency; a fixed tranche has neither.
+
+### 22.6 Issuers and reference data
+
+**Decided (Q11, R8, S9):** one issuer and ticker per deal. The pool is **as large as possible**,
+built from two sources:
+
+1. **`master/US_UK_Listed_Companies.csv`**, fetched for this purpose.
+2. **The existing list, filtered** to US/UK-looking names (`reference/bonds/issuers.csv`).
+
+**No invented names** (S9): the two sources give enough.
+
+**Fact — the existing list.** It has 11,105 names. 2,064 of them end in `INC`, `CORP`,
+`CORPORATION`, `LLC`, `LP` or `PLC`, and 31 of those have a `TBD` ticker. (Round 2 quoted 2,046;
+that count missed names with a trailing `.`.)
+
+**Fact — the listed-companies file** (`NAME,TICKER,COUNTRY,INDUSTRY`, valid UTF-8):
+
+| Property | Finding |
+|---|---|
+| Rows | 7,416: **5,845 `US`**, **1,571 `GB`** |
+| Repeated names | 7,293 distinct. 144 names repeat, one row per share class, e.g. `MARWYN VALUE INVESTORS LIMITED` ×4 (`MVI`, `MVIR`, `MVR2`, `MVR3`) |
+| Shared tickers | 252 tickers belong to two different companies, mostly one US and one GB listing, e.g. `ABT` = *Abbott Laboratories* and *ABENÓJAR TUNGSTEN, S.A.* |
+| `INDUSTRY` | 14 values, 199 blank. GB rows use the **11 ICB industry names** (`Financials`, `Basic Materials`, `Telecommunications`, …). US rows use the same set **except** `Finance` (1,315) instead of `Financials`, plus `Miscellaneous` (59) |
+| Case | US names are mixed case (*Abbott Laboratories*); GB names are upper case |
+| Length | **4 names exceed 100 characters**, and the app's `issuer_name` is `varchar(100)` (`reference/db_schema/issuance_*_fields_size.csv`). 1,319 exceed Bloomberg's 30-character `ISSUER` |
+| Not US/UK companies | It is *listed in* the US/UK, not *incorporated there*: *Grupo Aeroportuario del Pacifico S.A.B. de C.V.*, *ABENÓJAR TUNGSTEN, S.A.*, *Jardine Matheson*, *Hong Kong Land*. It also includes many investment trusts and VCTs |
+
+**Decided — building the pool (S9):**
+
+- **Drop names over 100 characters.** This is a hard limit (the app's `varchar(100)`).
+- **One row per company.** Names are compared after normalising (case, punctuation, `&`); the first
+  ticker wins. Where an existing-list name matches a listed-company name, keep the listed row,
+  which has a real ticker, country and industry.
+- **Drop non-US/UK legal forms** (`S.A.`, `S.A.B. de C.V.`, `N.V.`, `AG`, `SE`, `LD`, …).
+- **Upper-case every name**, matching Bloomberg's `ISSUER` and the existing Bonds list.
+- **Country** comes from the listed file's `COUNTRY`. For existing-list rows it comes from the
+  suffix: `PLC` → GB; `INC`, `CORP`, `CORPORATION`, `LLC`, `LP` → US. It drives `ISSUER_COUNTRY`,
+  `CNTRY_OF_DOMICILE` and `CNTRY_OF_INCORPORATION`.
+- **`INDUSTRY` picks the sector** (see BICS L1, §22.5.5), so a real bank gets a bank's BICS,
+  Classification and NACE chain.
+
+Ticker clashes are resolved by the existing `_TickerMinter`. That covers the 252 shared tickers
+and the existing list's 31 `TBD` tickers.
+
+**Fact — expected pool size: about 8,200.** This was measured by applying the rules above with a
+draft legal-form list. Of the listed file, 7,077 are kept (5,661 US, 1,416 GB): 184 are dropped as
+non-US/UK forms, 151 as repeat names and 4 as over-long. Of the existing list, 1,107 are added
+(983 US, 124 GB); its other 957 duplicate a listed company or each other. The exact count depends
+on the final legal-form list.
+
+**Proposed — layout:** as ABS and Munis. That is `backend/reference/lgim/`, a `reference_dirs.lgim`
+key (§4.2), and a checked-in, seeded `_generate.py` that is never called at runtime. The Bloomberg
+enums are extracted from the Enum Values tab. The authored mappings live in CSVs beside them:
+industry → Equity BICS L1, BICS → Classification Corporate branch, and BICS → NACE.
+
+**Proposed — issuer-dependence** (the Munis rule, §21). Every issuer-level value is one row in
+`issuers.csv`, drawn **once per deal** and **never re-drawn on an update**: name, ticker, the
+country fields, the BICS / Classification / NACE chains, `ID_BB_COMPANY` and the issuer rating.
+
+### 22.7 Which data arrives at which status — not yet known
+
+The status table says *when* a tranche moves, not *what data* it carries at each stage. The prompt
+below is for an external LLM. It was revised after round 2: BICS L3/L4 and
+`EXPECTED_PRICING_DATE` are back in, and it states the within-stage order the user confirmed. Its
+answer is to be **reviewed by the user** before any of it becomes a rule here.
+
+<details>
+<summary>Research prompt (revised 2026-12-16, after round 2)</summary>
+
+You are an expert in primary bond markets: new-issue syndication of investment-grade and high-yield corporate bonds in USD, EUR and GBP. You also know Bloomberg's new-issue data, including the deal statuses Bloomberg publishes and its Data License reference fields.
+
+## Context
+
+I am building a test-data generator for a bond primary-issuance platform. The platform receives one record per tranche from Bloomberg, and every record carries the full tranche. Each tranche moves through Bloomberg source deal statuses, which the platform maps like this:
+
+| source_deal_status | normalised_deal_status | normalised_book_status | state_progression |
+|---|---|---|---|
+| MANDATE | Investor Call | Pending | 1 |
+| TALK | Talk | Pending | 2 |
+| REVISED TALK | Talk | Pending | 2 |
+| IPT | Announced | Book Open | 3 |
+| NEW DEAL | Announced | Book Open | 3 |
+| GUIDANCE | Update | Book Open | 4 |
+| REVISED GUIDANCE | Update | Book Open | 4 |
+| FINAL GUIDANCE | Update | Book Open | 4 |
+| FINAL SPREAD | Update | Book Open | 4 |
+| FINAL TERMS | Final Terms | Book Open | 5 |
+| LAUNCH | Final Terms | Book Closed | 6 |
+| ALLOCATION OUT | Allocated | Book Closed | 7 |
+| PRICED | Pricing | Book Closed | 8 |
+
+Status never moves backwards, and stages can be skipped. Within stage 4 the usual order is GUIDANCE → REVISED GUIDANCE → FINAL GUIDANCE. All tranches of a deal carry the same status. The generator inserts a deal at any chosen status and then sends updates to later statuses. I need each record to carry only the data that would realistically be known at its status, with values that evolve the way they do in a real deal.
+
+## Fields (record field name → Bloomberg mnemonic where different)
+
+AMT_OUTSTANDING; BICS_LEVEL_1_SECTOR_NAME / _CODE; BICS_LEVEL_2_INDUSTRY_GROUP_NAME / _CODE; BICS_LEVEL_3_INDUSTRY_NAME / _CODE; BICS_LEVEL_4_SUB_INDUSTRY_NAME / _CODE; CALC_TYP; CALC_TYP_DES; CAPITAL_CONTINGENT_SECURITY; CLASSIFICATION_LEVEL_1..4_NAME / _CODE; CNTRY_OF_DOMICILE; CNTRY_OF_INCORPORATION; DAY_COUNT (DAY_CNT); ERISA; EXCH_NAMES; INFLATION_LINKED_INDICATOR; IS_144A (144A_FLAG); IS_REG_S; MINIMUM_PIECE (MIN_PIECE); MINIMUM_INCREMENT (MIN_INCREMENT); REFIX_FREQ; RESET_IDX; RTG_FITCH; RTG_MDY_ISSUER; RTG_MOODY; RTG_SP; ISSUER_COUNTRY (COUNTRY); COUPON (CPN); COUPON_TYPE (CPN_TYP); TRANCHE_CURRENCY (CRNCY); FIGI (ID_BB_GLOBAL); ISIN (ID_ISIN); ISSUER_NAME (ISSUER); ASSET_CLASS_TYPE (MARKET_SECTOR_DES); MATURITY_DATE (MATURITY); SECURITY_DES; ISSUER_TICKER (TICKER); CURRENT_TBOOK_SIZE (BOOK_SIZE); IPTS (IPT_STR_FOR_INITIAL_ISSUANCE); GUIDANCE (GUIDNCE_STR_FOR_INITIAL_ISSUANCE); REVISED_GUIDANCE (RVSD_GUIDNCE_STR_INITIAL_ISSNCE); FINAL_GUIDANCE (FINL_GUIDNCE_STR_INITIAL_ISSNCE); CURRENT_LEVEL (LATEST_LEVEL_STRING); CALL_INDICATOR (CALLABLE); FIRST_CALL_DATE (FIRST_CALL_DT_ISSUANCE); IS_PERPETUAL; PRELIMINARY_SECURITY_TENOR; REGISTRATION_TYPE (REGULATORY_REGISTRATION_TYPE); SEC_REGISTERED_SECURITY; REG_RIGHTS; BENCHMARK_FOR_PRICING; EXPECTED_PRICING_DATE (EXPECTED_PX_DT); NACE_CLASS_NAME; ID_BB_COMPANY.
+
+## What I need
+
+1. **Stage narrative.** For each state_progression 1–8, describe what happens in the market and what information is first communicated. Where source statuses share a stage, say what distinguishes them. In particular: are IPT and NEW DEAL alternatives (a deal has one or the other) or a sequence? Is REVISED TALK always preceded by TALK? Where does FINAL SPREAD fall relative to GUIDANCE / REVISED GUIDANCE / FINAL GUIDANCE, and why is it grouped with guidance rather than with FINAL TERMS? Can a status repeat (e.g. two REVISED GUIDANCE updates)?
+
+2. **Field × stage matrix**, delivered as a CSV code block with these columns:
+   `field, bloomberg_mnemonic, level, s1_MANDATE, s2_TALK, s3_IPT, s4_GUIDANCE, s5_FINAL_TERMS, s6_LAUNCH, s7_ALLOCATION, s8_PRICED, example_progression, confidence, notes`
+   - `level` = `issuer` (constant for the issuer whatever the deal), `deal` (shared by all tranches of a deal), or `tranche` (per tranche or security).
+   - Use these cell codes: `-` not yet known (null or absent), `S` static and known from the start, `P` preliminary or indicative, `C` value changes at this stage, `F` final and fixed from here on.
+   - `example_progression` shows how the value reads at each stage where it changes. For example: IPTS `T+135 area` at IPT; GUIDANCE `T+115 (+/-5)`; REVISED_GUIDANCE `T+110 (+/-2)`; FINAL_GUIDANCE `T+105`; CURRENT_LEVEL tracking the latest of these and then the pricing level.
+   - `confidence` = High / Medium / Low.
+
+3. **Dependencies and derived values.** Cover these in particular:
+   - when ISIN, FIGI and SECURITY_DES are assigned;
+   - when COUPON is set, and how it relates to the final spread and the benchmark (BENCHMARK_FOR_PRICING);
+   - how CURRENT_TBOOK_SIZE behaves while the book is open and after it closes;
+   - when AMT_OUTSTANDING becomes the issued size;
+   - how CALC_TYP / CALC_TYP_DES, RESET_IDX, REFIX_FREQ and COUPON differ for fixed-rate, floating-rate and fix-to-float tranches;
+   - how REGISTRATION_TYPE (144A, Reg S, or 144A/Reg S), IS_144A, IS_REG_S, SEC_REGISTERED_SECURITY and REG_RIGHTS must agree with each other;
+   - how RTG_MDY_ISSUER (issuer rating) relates to RTG_MOODY / RTG_SP / RTG_FITCH (issue ratings) by seniority, and when issue ratings first appear (expected vs final);
+   - what EXPECTED_PRICING_DATE means for a bond deal, when it is first known, and whether it moves.
+
+4. **Classification for a corporate issuer.** Bloomberg's BICS Fixed Income tree stops at level 2; levels 3/4 exist only in the Equity tree. What would a realistic corporate-bond record carry in BICS levels 3 and 4: the issuer's equity BICS chain, or nothing?
+
+5. **Realistic paths.** Which stages are typically skipped for IG vs HY deals, and for USD vs EUR/GBP deals? For example, does an intraday IG deal go NEW DEAL → GUIDANCE → LAUNCH → PRICED? Do tranches of the same deal normally move together, or can one tranche be priced while another is still in guidance? Give 4–6 typical status paths, each with the deal type it suits.
+
+## Rules for your answer
+
+- Where practice varies (US vs Europe, IG vs HY, 144A/Reg S vs SEC-registered), say so explicitly and give the variants. Do not pick one silently.
+- Do not invent Bloomberg behaviour. If you are not sure, mark the row Low confidence and say what would confirm it.
+- Keep the CSV machine-readable: one row per field, comma-separated, values with commas quoted.
+
+</details>
+
+### 22.8 Deal store — **Proposed**
+
+- **A local store is required.** Updates resend the **full tranche** (Q10), and 34 of the 63
+  generated fields never come back from the lookup (§22.4.2). Without a copy of what was sent,
+  each update would re-draw them, changing the issuer's sector chain and ratings. The store also
+  holds the `ISSUANCE_DATA_KEY` that every update re-sends (§22.3), so the store is **what makes a
+  deal updatable at all**: only deals in it can be updated (S2). It also holds the last-sent source
+  status, which is the only record of the position within a stage (§22.2).
+- **Where:** `lgim_deals.json` in `STATE_DIR` (`paths.py`), like `history.json`. It is git-ignored
+  and on the Docker `./data` mount. Each deal stores its environment name, issuer, the last-sent
+  payload per tranche, the last-sent status and the sent-status history.
+- **The lookup is the platform's view.** When it is fetched, the UI shows the platform's stage next
+  to the stored status. If they disagree, the warning (R5) uses the later of the two.
+- `EXPECTED_PRICING_DATE` is set once at insert and stored, so every update re-sends the same value
+  (S7).
+
+### 22.9 UI — `LGIM` tab — **Proposed**
+
+1. **Insert:** number of tranches, starting status (13 values), currency, coupon type, dry-run.
+   It uses the usual Run / Stop / live-output pattern.
+2. **Update:** pick a deal from the store. Only tool-created deals in the active environment are
+   listed (S2). Its tranches and securities show the stored status, and **Look up** adds the
+   platform's deal / book status. One **target status** dropdown applies to the whole deal (R4).
+   It lists all 13 values. A backward or repeated choice (§22.2 rule) shows an amber warning that
+   it will not work on the app, but does not block (R5, S6). **Publish** sends one update, one POST
+   per tranche. The user repeats as wanted.
+
+History (§13), form persistence (§14) and dry-run (§9.1) apply as on every tab.
+
+### 22.10 Configuration — **Proposed**
+
+The LGIM host is a **separate environment** in `environments.json`, created by the user in Settings
+(Q6). A new credential set **`lgim`** holds `TRPUser`. The tab reads the active environment like
+every other tab, so the user picks the LGIM environment in the header. The deal store records the
+environment, so deals from another environment are not offered. Passwords stay out of git (§4.2.1).
+
+### 22.11 Findings to carry into the build
+
+- `TRANCHE_STATUS` values contain spaces (`NEW DEAL`). Send them verbatim.
+- FIGI pattern, `MIN_*` crossing, and `MINIMUM_PIECE` ≥ `MINIMUM_INCREMENT`: see §22.5.5.
+- BICS is the **Equity** tree at all four levels (S4). Don't "correct" L1/L2 to the `3x` codes:
+  that was considered and rejected.
+- `ISSUANCE_SECURITY_ID`, `ISSUANCE_KEY`, `DEAL_ID` and the 22 `DER_*` fields are **never sent**.
+- `CURRENT_LEVEL = "REVISED_GUIDANCE"` at stage 3, and `TOTAL_ISSUANCES = 23` with one tranche,
+  are unexplained (§22.4.2). Do not model either until they are understood.
+- The string-typed-field gotcha (CLAUDE.md) applies to the new numeric-looking fields (`CALC_TYP`,
+  `REFIX_FREQ`, `AMT_OUTSTANDING`, `COUPON`, `ID_BB_COMPANY`, the `*_CODE` fields). The first NACK
+  names any field that must be a string.
+- `issuer_name` is `varchar(100)`, `issuer_ticker` and `tranche_status` are `varchar(64)`, and
+  `issuance_data_key` is `varchar(140)` (`reference/db_schema`).
+
+### 22.12 Questions and answers — round 1 (2026-12-16)
+
+| # | Question (short) | Answer |
+|---|---|---|
+| Q1 | Insert and update endpoint / event | Same for both: `EVENT_NEW_ISSUANCE_DATA`. The insert is separate; the user pushes each update and can skip steps |
+| Q2 | Are the 72 the whole payload? | No: **additions** to the existing payload |
+| Q3 | Source or normalised status? | **Source** status in `TRANCHE_STATUS`. The platform derives deal and book status |
+| Q4 | Lookup response | `master/sample_response.json` (§22.4.2) |
+| Q5 | Token header; who posts | **`TRPUser` only**, for everything |
+| Q6 | Same hosts? | **Separate host**, set in Settings |
+| Q7 | Value formats | Reuse Bonds for `DAY_COUNT`, `COUPON_TYPE`, `EXCH_NAMES`. `REGISTRATION_TYPE` as `144A/Reg S`. Booleans `TRUE/FALSE`. Dates epoch ms. `CURRENT_TBOOK_SIZE` paused |
+| Q8 | One security per tranche or two legs? | "Yes" → clarified in R2 |
+| Q9 | Backwards / skip / mixed | Never backwards (by `state_progression`); skipping allowed → refined in R3–R5 |
+| Q10 | Full tranche or changes only? | **Full tranche** |
+| Q11 | Issuers | One issuer and ticker per deal. Existing list + invented + real listed companies |
+| Q12 | List B in the payload? | → clarified in R6 |
+| Q13 | Insert at any status? | **Yes** |
+| Q14 | Remember deals, or fetch? | Either; remember the last-sent status if possible → §22.8 |
+| Q15 | Email / compare? | **Not required** for now |
+| Q16 | Fill Equity-only fields? | **No** → refined in R7 |
+| Q17 | BICS `1x` vs `3x` | *"They have requested for all"* → see S4 |
+| Q18 | Tab name | **`LGIM`**, can change later |
+
+### 22.13 Questions and answers — round 2 (2026-12-16)
+
+| # | Question (short) | Answer |
+|---|---|---|
+| R1 | How does an update identify the tranche? | `ISSUANCE_KEY` for tranche updates, `DEAL_ID` for deal-level attributes. **Re-sending the insert's `ISSUANCE_DATA_KEY` also works** (verified in Postman: `BBG:BBGMA9ETCQX7-F`) → §22.3, S2 |
+| R2 | Securities of a `144A/Reg S` tranche | **Two securities**, each with its own ISIN / FIGI / CUSIP |
+| R3 | Moves within a stage? | **Yes**, in order: `GUIDANCE` → `REVISED GUIDANCE` → `FINAL GUIDANCE` |
+| R4 | Mixed statuses within a deal? | Edge cases only. **The same status applies to every tranche** of a deal |
+| R5 | Backward move | **Allow it, with a warning** that it will not work on the app |
+| R6 | List B sent? | **Yes** |
+| R7 | Exclusions | **Drop only the Equity fields; keep and populate the rest.** `EXPECTED_PRICING_DATE` kept, populated with the date of the insert/update → S7 |
+| R8 | Issuer pool | **Filter** the existing list. Use `master/US_UK_Listed_Companies.csv`. As many as possible |
+| R9 | Value formats of new fields | **Payload keys are the Genesis DB names** (`master/Genesis and BBG Field mapping.xlsx`). Booleans `TRUE/FALSE`, dates epoch ms |
+| R10 | Research prompt | Not yet run → §22.7 |
+
+### 22.14 Questions and answers — round 3 (2026-12-16)
+
+| # | Question (short) | Answer |
+|---|---|---|
+| S1 | Security-level fields per security | **Keep the existing mechanism unchanged** (the `SEC_144A_*` / `SEC_REGS_*` bundle). **Flat `ISIN`, `FIGI`, `CUSIP` are also sent**, as Bloomberg sends them. **`ISSUANCE_SECURITY_ID` is never sent**; the system generates it. Which security's values go in the flat keys → T1 |
+| S2 | Update only tool-created deals? | **Yes**, via `ISSUANCE_DATA_KEY` |
+| S3 | The 22 `DER_*` fields | **Derived by the app.** Send nothing for them |
+| S4 | BICS tree | **(a) the Equity tree for all four levels** |
+| S5 | `REFIX_FREQ` code or text | *Not answered* → T2 |
+| S6 | Status order | `IPT` and `NEW DEAL` can both arrive; the deal stays `Announced`. `FINAL SPREAD` comes with or after `FINAL GUIDANCE`. **Re-sending the same status warns.** → §22.2; the reverse moves → T4 |
+| S7 | `EXPECTED_PRICING_DATE` | **One value per deal-tranche**, the same on insert and every update. Which date → T3 |
+| S8 | `MIN_PIECE` / `MIN_INCREMENT` crossed in the sheet? | *"Could be."* It doesn't affect the utility (§22.5.5) |
+| S9 | Issuer-pool rules | **Agreed**, all six. **No invented names.** Pool ≈ 8,200 (§22.6) |
+
+### 22.15 Questions and answers — round 4 (2026-12-16)
+
+The user accepted all four proposed answers.
+
+| # | Question (short) | Answer |
+|---|---|---|
+| T1 | The four security-level booleans, and the flat keys on a two-security tranche | **Sent now, as flat keys.** On `144A/Reg S`: flat `ISIN` / `FIGI` / `CUSIP` = the **144A** security's; `IS_144A` = `IS_REG_S` = `TRUE`; `SEC_REGISTERED_SECURITY` = `FALSE`; `REG_RIGHTS` drawn once per tranche (§22.5.3) |
+| T2 | `REFIX_FREQ` code or text | **The Bloomberg code** (`4`), floaters only |
+| T3 | Which date is `EXPECTED_PRICING_DATE` | **The insert date**, UTC-midnight epoch ms, unchanged on updates |
+| T4 | Do the reverse moves inside a shared position warn? | **No** (§22.2) |
+
+**Still to do (not a question):** R10, the §22.7 research run, reviewed by the user.
+
+### 22.16 Build gating
+
+| Part | Status |
+|---|---|
+| Reference data | **Unblocked** |
+| Insert payload (engine) | **Unblocked** for every field's shape and value rules. R10 decides which fields are populated when an insert starts at a later status; until then, an insert populates every field |
+| Deal store, update path, lookup | **Unblocked**. R10 decides what values change from stage to stage |
+| Config, tab shell | **Unblocked**; follow the §22.8–§22.10 proposals |

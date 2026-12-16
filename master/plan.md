@@ -18,6 +18,7 @@
 │  Header [logo · env dropdown · host badge]                  │
 │  Tabs: Bonds | Loans | Securitized | Munis | Interest |     │
 │        TIG Orders | CSV Upload | Email Compare | History | Settings │
+│        (+ LGIM — specified 2026-12-16, not built; spec §22)        │
 │                                                             │
 │  Run tabs:                                                  │
 │    Left — parameter form + Run/Stop buttons                 │
@@ -123,6 +124,36 @@ window is visible, so first-run setup can show its progress and then launch. See
 **Docker (added 2026-09-24)** — `Dockerfile` + `docker-compose.yml`, one image and one port:
 the frontend is built at image-build time and served by FastAPI, so there is no Vite and no
 `/api` proxy. `docker-compose.dev.yml` adds backend `--reload`. See spec §12.4.
+
+### Phase 5 — LGIM client: tranche status lifecycle (specified 2026-12-16, not started)
+
+All four rounds of questions answered on 2026-12-16 (spec §22.12–§22.15). **Nothing blocks the
+build.** The §22.7 research run (R10) only decides which fields carry values at each status, so
+it can arrive while steps 2–7 are built. §22.16 has the detail.
+
+**Built as slices S1–S7, one fresh chat each** (`start S<n>`). The slice definitions and the status
+table are in `implementation.md` ("LGIM build — slices S1–S7"), and the protocol is in `CLAUDE.md`.
+The steps below map onto them: 2 → S1, 3 → S2, 4–5 → S3, 6 → S4, 7 → S4 + S5, 8 → S6, 1 → S7.
+
+1. **Data-by-status matrix, in parallel.** The user runs the §22.7 prompt and reviews the result;
+   the agreed rules are recorded in §22.7. Until then, an insert populates every field.
+2. **Reference data.** Build `backend/reference/lgim/`. The issuer pool (≈8,200) merges
+   `master/US_UK_Listed_Companies.csv` with the filtered existing list, with no invented names
+   (§22.6). Each issuer row carries its issuer-level fields; for BICS that is the **Equity** tree
+   at all 4 levels, with L1 read off the company's `INDUSTRY`. The Bloomberg enums are extracted
+   from the workbook.
+3. **Engine: insert.** Extend the Bonds payload with 64 generated keys: the 63 fields plus a flat
+   `CUSIP`, keyed by Genesis DB name, at any starting status. Dry-run first.
+4. **Deal store.** `lgim_deals.json` in `STATE_DIR`: last-sent payload, `ISSUANCE_DATA_KEY` and
+   status per tranche. Only deals in the store can be updated.
+5. **Engine: update.** Re-send each tranche's stored payload with the new `TRANCHE_STATUS` and
+   that stage's data, with the same status for the whole deal. A backward or repeated status
+   warns and never blocks.
+6. **Lookup.** The `REQ_DEAL_INFORMATION` client. It is read-only: it shows the platform's stage
+   (from `DEAL_STATUS` + `BOOK_STATUS`) and is never needed to send anything.
+7. **Router + tab + config.** The `lgim` credential set (`TRPUser`) and the LGIM environment in
+   Settings.
+8. **Live verification** on the LGIM host, then the CLAUDE.md gotchas.
 
 ---
 
@@ -278,6 +309,59 @@ likely to fail. One feature does not survive containerisation: Outlook COM email
 existing `OutlookUnavailable` path already degrades to a warning, so no code changed for it.
 See spec §12.3–12.4.
 
+### LGIM client — insert, then update (specified 2026-12-16, not built)
+
+LGIM is a second client on the same product. It brings the first requirement that this utility
+talk to a deal **after** creating it; every tool so far is insert-only. Decided by the user (spec
+§22.12–§22.13):
+
+- **Its own tab, `LGIM`**, so the T. Rowe Bonds tab and its email/expectation paths stay untouched.
+  No email generation and no compare for now.
+- **Insert and update are the same event**, `EVENT_NEW_ISSUANCE_DATA`. The payload is the Bonds
+  payload **plus** the new fields, keyed by the **Genesis DB column names**
+  (`master/Genesis and BBG Field mapping.xlsx`). Every update carries the **full tranche**.
+- **An update finds its tranche by re-sending the insert's `ISSUANCE_DATA_KEY`.** The user
+  verified this in Postman. So the tool updates **only deals it created**; the platform ids
+  (`ISSUANCE_KEY`, `DEAL_ID`) are never sent.
+- **`TRANCHE_STATUS` carries the Bloomberg source status.** The platform derives the deal and book
+  status.
+  - Progress is forward, with an order inside a stage (`GUIDANCE` → `REVISED GUIDANCE` →
+    `FINAL GUIDANCE`).
+  - Steps can be skipped, and an insert can start at any status.
+  - `IPT` / `NEW DEAL` share a position, and so do `FINAL GUIDANCE` / `FINAL SPREAD`.
+  - One status applies to the whole deal.
+  - A backward or repeated status **warns but is not blocked**.
+- **`TRPUser` for everything**, on a **separate LGIM host** configured in Settings.
+- **Value formats follow Bonds** where Bonds already has the field. Booleans are `TRUE`/`FALSE` and
+  dates are epoch ms. Only Bloomberg's **Equity** fields are dropped (the 8 `ICB_*`).
+  `CURRENT_TBOOK_SIZE` is paused. The 22 `DER_*` fields are derived by the app and never sent.
+  The `SEC_*` security bundle is unchanged; flat `ISIN` / `FIGI` / `CUSIP` are added.
+- **BICS comes from Bloomberg's Equity tree at all four levels.** It is the only tree that reaches
+  level 4, and the client wants all four. A real corporate-bond feed would carry the Fixed-Income
+  `3x` codes at L1/L2; that trade-off was accepted.
+- **Issuers:** one per deal, ≈8,200 real US/UK names (the listed-companies file plus the filtered
+  existing list), with no invented names.
+
+Two design consequences, both proposals pending agreement:
+
+- **A local deal store is required.** Updates resend the full tranche, but 34 of the 63 generated
+  fields never come back from the lookup. The store also holds `ISSUANCE_DATA_KEY` (which the
+  lookup does not return) and the position within a stage (which the platform cannot report).
+  Without it, every update would re-draw the issuer's sector chain and ratings, which is the
+  issuer-dependence failure §21 warns about.
+- **The lookup becomes the platform's view, not a prerequisite.** The 8 stages map to 8 distinct
+  `(deal status, book status)` pairs, so it reports the platform's stage exactly. That feeds the
+  backward-move warning.
+
+Round 4 (spec §22.15) settled the last details:
+- On a `144A/Reg S` tranche, the flat `ISIN` / `FIGI` / `CUSIP` carry the **144A** security's
+  values, and the registration booleans are sent flat.
+- `REFIX_FREQ` is the Bloomberg code.
+- `EXPECTED_PRICING_DATE` is the insert date, kept on updates.
+- Reverse moves inside a shared position don't warn.
+
+**No question is open.** Only the research run remains.
+
 ### Env switch persists (added 2026-06-22)
 
 Switching environment in the header now writes `active` back to `environments.json` (`PUT /api/config`), so the selection survives a reload — previously it was local React state only.
@@ -333,6 +417,10 @@ PBI_Test_Utility/
 │   ├── plan.md            <- this file
 │   ├── implementation.md  <- what was built, decisions, open items, dated changelog
 │   ├── MUNIS_DATA.csv     <- munis source analysis (git-ignored; 95 deals / 2,142 maturities)
+│   ├── Bloomberg Field Reference.xlsx <- LGIM: 72 Bloomberg fields, 4 tabs (spec §22.5)   (2026-12-16)
+│   ├── sample_response.json <- LGIM: REQ_DEAL_INFORMATION sample reply (spec §22.4.2) (2026-12-16)
+│   ├── Genesis and BBG Field mapping.xlsx <- LGIM: BBG field → Genesis DB name + level (§22.5) (2026-12-16)
+│   ├── US_UK_Listed_Companies.csv <- LGIM: 7,416 US/GB listed issuers (§22.6)       (2026-12-16)
 │   └── LIST_LOOKUP_TROWE-209_MUNIS_INSERT.csv  <- the 4 platform munis vocabularies (git-ignored)
 ├── backend/
 │   ├── main.py                    <- routers + static mount of frontend/dist when present

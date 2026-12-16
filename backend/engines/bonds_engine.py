@@ -310,9 +310,12 @@ def _epoch_ms(dt: datetime) -> str:
     return str(int(dt.timestamp() * 1000))
 
 
-def _future_dates(tenor: int, freq: str) -> dict:
-    now = datetime.now(timezone.utc)
-    settle = now + timedelta(days=random.randint(7, 30))
+def _draw_settle() -> datetime:
+    return datetime.now(timezone.utc) + timedelta(days=random.randint(7, 30))
+
+
+def _future_dates(tenor: float, freq: str, settle: Optional[datetime] = None) -> dict:
+    settle = settle or _draw_settle()
     f = freq.lower()
     first = settle + timedelta(days=182 if "semi" in f else 91 if "quarter" in f else 365)
     mat = settle + timedelta(days=int(365.25 * tenor))
@@ -360,16 +363,31 @@ def _normalize_url(u: str) -> str:
 
 # ── build functions (require RefData) ────────────────────────────────────────
 
+BOOKRUNNERS = [
+    "Barclays/BNP Paribas/Credit Agricole CIB",
+    "Goldman Sachs/J.P. Morgan",
+    "Deutsche Bank/Morgan Stanley",
+    "BofA/Mizuho/Goldman Sachs",
+]
+BOND_SENIORITY = ["Senior Unsecured", "Secured", "Senior Preferred",
+                  "Junior Subordinated", "Senior Non-Preferred"]
+
+
 def _build_tranche(ref: RefData, issuer: str, ticker: str,
                    country: Tuple, sector: str, rating: str, exchange: str,
-                   tenor: int, reg: str, freq: str,
+                   tenor: float, reg: str, freq: str,
                    coupon_type_override: Optional[str] = None,
-                   force_currency: Optional[str] = None) -> Dict[str, Any]:
+                   force_currency: Optional[str] = None,
+                   deal: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    # `deal` pins the values a multi-tranche deal shares. The email prints them
+    # once, from tranche 1 (Ranking, Book Runners, Settlement), so drawing them
+    # per tranche made every later tranche disagree with its own email.
+    deal = deal or {}
     iso, issuer_cty, cty_issue, risk, _ = country
     ccy = force_currency or random.choice(ref.currencies)
     figi_core = _gen_figi()
     key = f"BBG:{figi_core}-F"
-    dates = _future_dates(tenor, freq)
+    dates = _future_dates(tenor, freq, deal.get("settle"))
     coupon_type = coupon_type_override or random.choice(["Fixed", "Float"])
     lo, hi = random.choice(ref.ipts_ranges)
     if coupon_type == "Prelim":
@@ -409,16 +427,8 @@ def _build_tranche(ref: RefData, issuer: str, ticker: str,
         "COUNTRY_OF_ISSUE": cty_issue,
         "RISK_COUNTRY": risk,
         "BND_BANK": random.choice(["ANZ", "Barclays", "BNP Paribas", "CitiBank", "HSBC"]),
-        "BOOKRUNNERS": random.choice([
-            "Barclays/BNP Paribas/Credit Agricole CIB",
-            "Goldman Sachs/J.P. Morgan",
-            "Deutsche Bank/Morgan Stanley",
-            "BofA/Mizuho/Goldman Sachs",
-        ]),
-        "BOND_SENIORITY": random.choice([
-            "Senior Unsecured", "Secured", "Senior Preferred",
-            "Junior Subordinated", "Senior Non-Preferred"
-        ]),
+        "BOOKRUNNERS": deal.get("bookrunners") or random.choice(BOOKRUNNERS),
+        "BOND_SENIORITY": deal.get("seniority") or random.choice(BOND_SENIORITY),
         "EMERGING_MKT_IND": random.choice(["FALSE", "TRUE"]),
         "TRANCHE_SETTLEMENT_DATE": dates["TRANCHE_SETTLEMENT_DATE"],
         "FIRST_COUPON_DATE": dates["FIRST_COUPON_DATE"],
@@ -457,6 +467,8 @@ def _build_single(ref: RefData, force_currency: Optional[str] = None,
     tenor = random.choice([3, 5, 7, 10])
     reg = random.choice(["Reg S", "144A", "144A/Reg S"])
     freq = random.choice(["Annual", "Semi-Annual"])
+    if coupon_type == "Mixed":
+        coupon_type = None      # one tranche cannot be mixed — draw it
     return _build_tranche(ref, issuer, ticker, country, sector, rating, exchange,
                           tenor, reg, freq, coupon_type,
                           force_currency=force_currency)
@@ -471,15 +483,30 @@ def _build_multi(ref: RefData, n: int, force_currency: Optional[str] = None,
     rating = random.choice(ref.ratings)
     exchange = random.choice(ref.exchanges)
     country = random.choice(ref.countries)
-    coupon_type = coupon_type_override or random.choice(["Fixed", "Float"])
     TENOR_POOL = [2, 3, 4, 5, 5.5, 6, 7, 7.5, 8, 9, 10, 12, 12.5, 15, 20, 30]
     tenors = random.sample(TENOR_POOL, min(n, len(TENOR_POOL)))
     if n > len(TENOR_POOL):
         tenors += [TENOR_POOL[-1] + i + 1 for i in range(n - len(TENOR_POOL))]
+    if coupon_type_override == "Mixed" and n > 1:
+        # The Format 1 (Oracle) shape: a Fixed ladder plus one Float tranche that
+        # twins the shortest Fixed one — same tenor, and so the same maturity,
+        # printed right after it. Floaters are the short end of a real deal.
+        tenors = tenors[:n - 1]
+        short = tenors.index(min(tenors))
+        tenors.insert(short + 1, tenors[short])
+        coupons = ["Fixed"] * n
+        coupons[short + 1] = "Float"
+    else:
+        override = None if coupon_type_override == "Mixed" else coupon_type_override
+        coupons = [override or random.choice(["Fixed", "Float"])] * n
+    reg = random.choice(["Reg S", "144A"])
+    deal = {"bookrunners": random.choice(BOOKRUNNERS),
+            "seniority": random.choice(BOND_SENIORITY),
+            "settle": _draw_settle()}
     return [_build_tranche(ref, issuer, ticker, country, sector, rating, exchange,
-                           int(tenors[i]), random.choice(["Reg S", "144A"]),
-                           random.choice(["Annual", "Semi-Annual"]), coupon_type,
-                           force_currency=force_currency)
+                           tenors[i], reg,
+                           random.choice(["Annual", "Semi-Annual"]), coupons[i],
+                           force_currency=force_currency, deal=deal)
             for i in range(n)]
 
 
@@ -533,9 +560,10 @@ def _run(params: Dict[str, Any], env: Dict[str, Any],
     dry_run = bool(params.get("dry_run", False))
     force_ccy = (params.get("currency") or "").strip().upper() or None
     # Blank = today's behaviour: Fixed/Float drawn per tranche (single) or per
-    # deal (multi). "Prelim" pins every tranche and blanks IPTS.
+    # deal (multi). "Prelim" pins every tranche and blanks IPTS. "Mixed" mixes
+    # within a multi-deal (see _build_multi); a single deal just draws.
     coupon_type = (params.get("coupon_type") or "").strip().title() or None
-    if coupon_type and coupon_type not in ("Fixed", "Float", "Prelim"):
+    if coupon_type and coupon_type not in ("Fixed", "Float", "Prelim", "Mixed"):
         log(f"Unsupported coupon_type '{coupon_type}' — falling back to "
             f"random Fixed/Float", "warn")
         coupon_type = None
@@ -684,7 +712,7 @@ def _run(params: Dict[str, Any], env: Dict[str, Any],
         else:
             log("DRY RUN — generating payloads only, nothing will be sent.", "warn")
     else:
-        auth_url = join_url(host, "/sm/event-login-auth")
+        auth_url = join_url(host, "sm/event-login-auth")
         log(f"Authenticating as {username} ...")
         try:
             auth_resp = requests.post(

@@ -2836,7 +2836,8 @@ server is cleaned up too. `.logs/` is git-ignored and is where launch-timeout di
 **No Mac was available, so neither script has been run end-to-end.** What was checked:
 
 - `bash -n` clean on both; `file` reports both as LF (`Bourne-Again shell script … executable`),
-  and `git show :Launch.command | grep -c $''` returns 0 — the bytes *in the index* are LF, which
+  and `git show :Launch.command | grep -c $'
+'` returns 0 — the bytes *in the index* are LF, which
   is what a Mac checkout receives.
 - `git ls-files -s` reports `100755` for both.
 - The readiness probe was exercised against a real uvicorn on Windows: correctly reports DOWN with
@@ -2962,3 +2963,781 @@ reference to those names anywhere in the tree. This is consistent with decision 
 (2026-08-07), which cut the calibration / override / known-differences loop; the CLAUDE.md prose
 describing it was never rolled back. Noted in `plan.md`'s file map. Whether the right fix is to
 delete that prose or to rebuild the panels is a product decision, so it is left open.
+
+## Changes — 2026-09-25 — Bonds: email ≠ JSON, and "no deal-level row" on compare
+
+Two bugs, one reported symptom each.
+
+### 1. The email disagreed with the payload it was rendered from
+
+*Reported:* the email said Ranking *Senior Unsecured*, the JSON said *Senior Preferred*.
+
+- **Ranking was a gap-fill pool, not a field.** `email_builder` printed `_pick("ranking")` while
+  the payload carries `BOND_SENIORITY`, and the expectation (field map: `bond_seniority`, tier 2)
+  takes the payload value. So an agent that read the email perfectly was scored wrong on every
+  tranche — the HIROP comparison `333dc9e4…` shows expected `Junior Subordinated` /
+  `Senior Non-Preferred` against the agent's `Senior Unsecured` (read from `Sr Unsecured Note`).
+  Ranking now renders `BOND_SENIORITY` and marks `bond_seniority` rendered; the `ranking` pool is gone.
+- **Deal-level lines are printed once, from tranche 1, but were drawn per tranche.** In
+  `_build_multi`, `BOND_SENIORITY`, `BOOKRUNNERS`, `REGISTRATION_TYPE` and the settlement date
+  were independent draws, so tranches 2+ could never match their own email. They are now drawn
+  once per deal (`deal=` on `_build_tranche`; the settle *datetime* is pinned, since reading
+  `now()` per tranche still split the epoch-ms by a few ms). Single-tranche deals are unchanged.
+- *Verified:* 500 multi-tranche deals across all five bond formats — zero cross-tranche
+  differences in the four fields, and the printed Ranking equals `BOND_SENIORITY` every time.
+
+### 2. Compare reported "no deal-level row" for a deal the app had created
+
+`db_reader.fetch_rows` found `t_issuance_deal` rows by ticker **and** the `deal_created_on`
+window only. That stamp does not track the email: live on *TRP - QA - Automation*, HIROP's deal
+(`DID1790313031079`) was stamped 2026-09-25 05:10 for an email sent 2026-09-24 15:22, and an
+August run's ticker (`EGADK`) got a deal row created today — the app re-mints deal rows, or files
+new tranches under a deal the ticker already had. The tranches matched by ISIN; the deal was
+filtered out in SQL.
+
+Deal rows are now **also** reached through their tranches — `deal_id` of every in-window
+`t_issuance` row → `first_deal_id`, no window — exactly how the upload path
+(`fetch_rows_by_identifier`) already reaches them. Linked rows are put first so the comparator's
+ticker match prefers the deal the tranches belong to, and are exempt from the post-fetch window
+filter. *Verified live, read-only:* with the window anchored on the tranches, the old query
+returns 0 deal rows, the new fetch returns HIROP's one.
+
+**Not fixed, worth knowing:** the whole capture path still assumes the agent ingests within
+`ingest_window_minutes` of the send. HIROP's tranches have since been re-stamped too, so today
+that run fetches nothing at all with the default 60-minute window. That is the window doing its
+job, not this bug — widen `ingest_window_minutes` when comparing late-processed runs.
+
+Tests: `test_abs_slice1` 224, `test_email_ingest` 148, `test_label_form` 125, `test_upload_flow`
+106, `test_munis` all pass; `test_abs_slice2` still fails on `KeyError: 'ASSET_TYPE'`, pre-existing.
+
+## Changes — 2026-09-25 (later) — Loans: email templates rebuilt from the [EXTERNAL] samples, every one carries a ticker
+
+*Source:* the 15 `EXTERNAL*.msg` files in `Genesis_Email_Parsing_POC-2026-07-10`. Of those, only
+four print a ticker, and each one puts it somewhere different:
+
+| Sample | Placement | Shape |
+|---|---|---|
+| Barclays Lead Left (DwyerOmega) | subject + header | `DwyerOmega (DWROMG)` |
+| Barclays px talk (DirecTV) | section header | `DIRECTV (DTV) – PX TALK` |
+| JPM calendar (Hilton) | inside the BUSINESS prose | `Hilton Grand Vacations Inc. (NYSE:HGV) is …` |
+| UBS morning update (Celsius) | Borrower line | `Celsius Holdings, Inc. (Nasdaq: CELH)` |
+
+RBC, Citi, BMO, MS, BofA, Jefferies and the Bloomberg calendar print none. RBC defines a short name
+instead (`Ryan LLC ("Ryan")`, subject `TLB: RYAN`); Citi prints a CUSIP once Priced.
+
+*Before:* `loan_jpm` put the ticker in the subject (no JPM sample does); `loan_barclays`,
+`loan_citi` and `loan_rbc` printed none at all.
+
+*After:* each format uses a distinct sample placement, so the parser is exercised on all four
+shapes. `loan_jpm` → BUSINESS prose (`NYSE:TICK`); `loan_barclays` → `Name (TICK)` in subject and
+header; `loan_rbc` → the ticker is the defined short name; `loan_citi` → borrows the UBS
+Borrower-line shape (its own samples have none) and adds the CUSIP when Priced. New **`loan_ubs`**
+(dot-leader layout, `Nasdaq: TICK`). The venue comes from `ISSUER_COUNTRY` (`_EXCHANGES`; US draws
+NYSE or Nasdaq). Layouts were also brought closer to the samples: JPM's `PRICING:` one-liner and
+`TIMING:` block, Barclays' Lead Left / Admin Agent / Lender Call / Deal Site rows, RBC's Margin
+Talk / Floor / OID Talk rows.
+
+**Same lesson as the Ranking bug earlier today:** every value the payload holds is now printed from
+the payload. OID was a random `oid_talk` pool while the payload carries `ORIGINAL_ISSUE_DISCOUNT`
+(pool removed). Fixed-coupon tranches printed `S+0bps` and now print their `YIELD`. RBC printed only
+tranche 1's margin, and multi-tranche deals now list each tranche. The invented borrower suffixes
+tried in the first draft (`… Borrower LLC`, `… AcquisitionCo, LLC`) were dropped for the same
+reason: a parser would store them as the issuer name. Only floor and call protection are still
+pooled, because the loan payload has neither.
+
+**Open:** `ORIGINAL_ISSUE_DISCOUNT` is `"1"`–`"5"`. Real emails quote OID as a *price* (`99-99.5`),
+so the email now prints `3 OID`, which is faithful to the JSON but not realistic. Whether the
+generator should emit prices is a product question.
+**Not built:** multi-deal calendars (JPM/BofA/Barclays/MS/Bloomberg), since the builder renders one
+email per deal (§17.2).
+
+*Verified:* 900 generated emails (5 formats × 1/2/3 tranches × 60). Every one prints the ticker,
+the name, every tranche's size and rate and the OID, with no `None`. The Citi Priced emails carry
+every CUSIP. The loans engine dry-run (email mode `both`) is clean for all five formats and
+`vite build` passes. Test scripts are unchanged (`test_abs_slice2` pre-existing failure).
+
+## Changes — 2026-09-30 — Bonds: `bond_benchmark` format (Format 1, size as Benchmark)
+
+*Source:* `C:\Emails\Format 1.msg` (Oracle, 8 tranches, 3y–40y, one floater). The HTML is a single
+bordered table: a label column plus one column per tranche. Deal-level rows use
+`colspan = <tranche count>`, and they are interleaved with the per-tranche rows rather than grouped
+into a header. The only size the email gives is **`Total Size: USD Benchmark`**. There is no
+per-tranche size and no amount.
+
+`bond_stacked` was already credited to Format 1, but it prints a deal header and then a separate
+tranche table. It also prints the real amount in Total Size and in a per-tranche `Tranche Size`
+row. So neither the layout nor the size line matched this sample.
+
+*Built:* new **`bond_benchmark`** (`email_builder._bond_benchmark`, wired into `BOND_FORMATS`,
+`build_bond_email` and the `BondsTab.jsx` dropdown). Rows follow the sample's order:
+
+- **Spanning (deal-level):** Issuer/Ticker, Total Size, Ratings, Format, Ranking, Settlement,
+  Use of Proceeds, Denominations, Timing, Sale into Canada.
+- **Per tranche:** Tenor, IPT, Coupon Type, Maturity Date, Optional Redemption (two lines, as in
+  the sample), Book Runner(s), Cusip, ISIN.
+
+**Benchmark and scoring:** the size line is written directly as `<CCY> Benchmark` rather than
+through `_size_line`, so `total_issued_amount` is **never marked**. It is therefore absent from
+`rendered_fields` and drops out of scoring as not-in-email (§18.6). A perfect agent is not
+penalised for an amount the email never stated. `currency_code` / `tranche_currency` are still
+marked, since the currency is printed.
+
+**Open:** the sample's floater IPT reads `SOFR Equiv` (spread equivalent to its Fixed twin). The
+email prints each tranche's own `IPTS` from the payload (e.g. `SOFR + 120bps`), because `SOFR Equiv`
+would make the email disagree with the JSON, and `_r_benchmark` would read `SOFR Equiv` as the
+benchmark. Mixed-coupon deals were built the same day; see the next section.
+
+*Verified:* a generated 8-tranche USD deal renders 24 fields. That is `bond_stacked`'s set minus
+`total_issued_amount`, and the HTML contains no `None`. Single-tranche also renders.
+`build_expected` projects 1/3/8-tranche deals with no warnings and one `call_indicator` per
+tranche. All six bond formats render for both single and multi-tranche deals.
+`test_email_ingest` (148), `test_label_form` (125) and `test_upload_flow` (106) all pass, and
+`vite build` passes.
+
+## Changes — 2026-09-30 (later) — Bonds: `coupon_type: Mixed`
+
+*Question from the user:* does the UI's random coupon type randomise per deal or per tranche?
+**Per deal.** `_build_multi` drew once and pinned every tranche, so blank gives one deal Fixed and
+the next Float, never both in one deal. The Format 1 sample shows the within-deal case is real
+(Oracle 3y Fixed + 3y Floating, same maturity), so it is now its own option instead of a change to
+blank.
+
+*Built:* `Mixed` in `bonds_engine._build_multi`. *n − 1* tenors are drawn as before, all Fixed.
+One Float tranche twins the **shortest** tenor, inserted right after it: same tenor, same deal
+settle, so the same maturity, plus its own identifiers. `_build_single` treats `Mixed` as blank
+(one tranche cannot mix). The param check accepts `Mixed` (case-insensitive, via `.title()`).
+`BondsTab.jsx` gets the option. The blank option is relabelled "random per deal", and each choice
+has its own hint. Blank / `Fixed` / `Float` / `Prelim` are unchanged. Spec §5.2.1 is updated.
+
+*Why a twin and not a per-tranche coin flip:* a coin flip gives 30y floaters and all-Float
+"mixed" deals, which a real IG deal does not have. A twin reproduces the sample's shape exactly.
+The cost is in comparison pairing: the twins share ticker+currency+tenor, so only the identifier
+key separates them. `bond_colon` prints none, so there they pair ambiguously in row order
+(spec §5.2.1).
+
+**Pre-existing truncation:** `TENOR_POOL` holds `5.5`, `7.5` and `12.5`, but `_build_tranche`
+received `int(tenor)`, so 5 and 5.5 both became `5Y` with the same maturity. Fixed the same day;
+see the next section.
+
+*Verified:* 500 random Mixed deals (2–10 tranches) all have *n* tranches, exactly one Float, and
+the Float at the shortest tenor right after its Fixed twin with the same tenor and maturity. The
+Float IPT is `SOFR + Nbps`, the twin's is a % range, and all CUSIPs are distinct. Mixed singles
+draw ~50/50. Blank / Fixed / Float / Prelim multi-deals are still uniform (200 each). An engine
+dry run with `coupon_type: "mixed"` (1 single + 8- and 3-tranche multis) gives 12/12 and no
+warnings. `bond_benchmark` prints the twin as `5 Year │ Float │ SOFR + 137bps` beside `5 Year │
+Fixed`. `build_expected` gives `benchmark_for_pricing = SOFR` on the floater only, with no
+warnings. `test_email_ingest` / `test_label_form` / `test_upload_flow` (148/125/106) and
+`vite build` all pass.
+
+## Changes — 2026-09-30 (later still) — Bonds: fractional tenors no longer truncated
+
+`_build_multi` passed `int(tenors[i])` to `_build_tranche`. That has been there since the first
+commit, carried over from the original script, and nobody asked for it. So the pool's `5.5` /
+`7.5` / `12.5` were sent as `5Y` / `7Y` / `12Y`, with maturities of 5 / 7 / 12 years. A deal
+drawing both 5 and 5.5 got two identical `5Y` tranches with the same maturity, and two rows the
+comparator's ticker+currency+tenor key cannot separate.
+
+*Fix:* the `int()` is gone and the tenor passes through as drawn. The `tenor` hints on
+`_future_dates` / `_build_tranche` are now `float`. Nothing else needed to change, because every
+consumer already handled decimals:
+
+- `_future_dates` computes `int(365.25 × tenor)` days.
+- `email_builder._tenor_words` regex prints `12.5 Year`, and `bond_colon`'s subject prints `12.5s`.
+- `expected_writer._tenor_years` gives `12.5`.
+- `comparators._tenor` gives `Decimal('12.5')`, which is distinct from `12`.
+
+Single deals (3/5/7/10) and the >16-tranche overflow (31, 32, …) are whole numbers and are unchanged.
+
+*Verified:* across 1,000 random multi-deals (blank / Fixed / Mixed, 2–10 tranches) the 16 pool
+tenors all appear, including `5.5Y` / `7.5Y` / `12.5Y`. **No deal repeats a tenor+maturity** except
+the intentional Mixed Float twin; before the fix, deals drawing 5 and 5.5 did. A `12.5Y` tranche
+matures 12.50 years after settle, prints `12.5 Year` in all six formats, and projects to
+`preliminary_security_tenor = 12.5Y`, `years_to_maturity = 12.5` with no warnings. The comparator
+equates `5.5Y` and `5.5 Year` and keeps them apart from `5Y`. A dry run of 2 singles plus 8-, 3- and
+16-tranche multis gives 29/29. `test_email_ingest` / `test_label_form` / `test_upload_flow`
+(148/125/106) pass.
+
+**Open, unverified live:** a dry run cannot show whether the server accepts `PRELIMINARY_SECURITY_TENOR:
+"5.5Y"`. If it NACKs, the NACK will name the field. Keep the decimal and fix the value the server
+wants; don't reintroduce truncation.
+
+## Changes — 2026-10-13 — Loans: `loan_bmo` and `loan_citi_reprice` added; `loan_jpm` re-aligned to the QTS sample
+
+*Source:* the 15 samples in `C:\Emails\Sample_Test_Data_Loans`. Of those, 5 layouts were covered
+(JPM launch, Barclays, Citi priced, RBC, UBS). The two **single-deal** gaps are built here; the
+multi-deal calendars/summaries (JPM, BofA, Barclays, RBC, MS, Jefferies, Bloomberg) are still
+not built — the builder renders one email per deal (§17.2).
+
+*New formats:* `loan_bmo` (STA re-price + add-on; the ticker is the defined name
+`(“TICK” or the “Company”)`) and `loan_citi_reprice` (Karman Repricing; `S+225 (from S+250)`,
+`same as existing` rows, two commitment deadlines). Both are in `LOAN_FORMATS`, the LoansTab
+dropdown, and spec §17.3. The prior margin is the payload `SPREAD` + 25bps (the payload has no
+history); the BMO sample's `Existing $867 million` tranche is not printed.
+
+*`loan_jpm` — what was off, against the QTS sample:*
+
+| Was | Now |
+|---|---|
+| Tenor folded into FACILITY (`750mm 5-year Senior… Term Loan B`), no TENOR row | FACILITY has no tenor; its own `TENOR: 7 year` row |
+| `0.75% floor` printed on a **fixed-rate** tranche (`7.83% Fixed / 0.75% floor`) | No floor on a fixed tranche (all loan formats that use `_loan_pricing`) |
+| Dates `Thursday, October 22, 2026` | `Thursday 10/22 @ 12PM NYT (details on Syndtrak)` |
+| `EXPECTED RATINGS:` as `B1 (Moody's) / B+ (S&P) / B (Fitch)`, no outlook | `EXISTING RATINGS:` as `Corp: … / Fac: …`, outlooks from `OUTLOOK_*` (Hilton shape). The tranche ratings were never printed before |
+| No SyndTrak note | Closes with it (now one `_BOILERPLATE["syndtrak"]`, shared with Barclays) |
+
+*Fixed for every loan format:* a currency without a symbol printed a bare `750mm` (SGD, NOK, CHF…);
+`_loan_amount` now prefixes the code (`SGD 750mm`). `_fmt_amount` is untouched, so Bonds are unchanged.
+
+**Open, not changed:**
+- **OID is still `3 OID`.** Real emails quote a price (`99-99.5`). Converting would change what the
+  email says relative to the JSON's `ORIGINAL_ISSUE_DISCOUNT: "3"`; a product call (see 2026-09-25).
+- **The bank in the title and `LEAD LEFT BOOKRUNNER` disagree.** `LEAD_BROKER` is random, so a
+  `JPM LOAN LAUNCH` can name Citigroup as lead left, and a BMO email `Arrangers: RBC Capital Markets
+  led arranger group`. Fixing it means the engine pinning `LEAD_BROKER` to the format's bank.
+- JPM has a second layout (Cotality: title-case `Size:/Tenor:/Sponsors:/Lead Left / 1L Admin Agent:`).
+- `BOOK_RUNNERS` need not include the lead; real emails list the lead among the bookrunners.
+
+*Verified:* 4,200 emails (7 formats × 1/2/3 tranches × 200 seeds) — no exception, no `None`, ticker
+and name always present, 18,675 money amounts all carry a symbol or code. `test_email_ingest` 148,
+`test_label_form` 125, `test_upload_flow` 106, `test_munis` pass; `vite build` passes. Not run:
+the engine's `email_mode` path (it sends through Outlook); `build_email` was driven directly.
+
+## Changes — 2026-12-16 — LGIM client: tranche status lifecycle specified, nothing built
+
+*Docs only: `spec.md` §22 (new) and §1, `plan.md` (decision, Phase 5, tab diagram), and this
+entry. No code, reference data or config changed.*
+
+**The ask.** A second client (LGIM) on the same product needs:
+
+- a tranche lifecycle: `TRANCHE_STATUS` driven by Bloomberg source deal statuses, normalised by
+  the platform to a deal status and a book status (13 statuses, 8 stages; table in §22.2);
+- the ability to **update** a deal after inserting it. Every tool here is insert-only today;
+- a lookup through `GET /gwf/REQ_DEAL_INFORMATION` (by issuer name, as `TRPUser`) to get the deal id
+  and per-tranche issuance key;
+- US/UK-looking issuers from a reference file;
+- dummy data for 72 fields documented in `master/Bloomberg Field Reference.xlsx`;
+- its own tab.
+
+**What was analysed.**
+
+- **All four workbook tabs.** Read Me; Field Summary (72 fields); Enum Values (7,435 rows over
+  40 enumerated fields); All Properties (3,040 rows).
+- **Names.** Of the user's first 58 names, 34 are Bloomberg mnemonics and 24 are not (e.g.
+  `IPTS` = `IPT_STR_FOR_INITIAL_ISSUANCE`, `IS_144A` = `144A_FLAG`). The full map is in §22.5.1.
+  The workbook lists `MIN_INCREMENT` before `MIN_PIECE`, the reverse of the user's order, so the
+  map is by meaning, not by row.
+- **Hierarchies.** BICS and ICB chain cleanly by code prefix (0 orphans at every level).
+  Bloomberg's "Classification" scheme does not: 7/243 level-3 and 155/529 level-4 codes have no
+  parent prefix. BICS level 1 has two code sets with the same names (`1x` and `3x`).
+- **Corp coverage.** `EXPECTED_PX_DT` and the `ICB_*` names are Equity-only in Bloomberg;
+  BICS L3/L4 are Equity/Muni only.
+- **Overlap with Bonds.** 18 of the 58 already exist in today's Bonds payload, but several use
+  different value formats (`DAY_COUNT`, `COUPON_TYPE`, `REGISTRATION_TYPE`, booleans, dates).
+  Today's Bonds sends `TRANCHE_STATUS` as a random *normalised* value (`Announced`/`Update`/
+  `Allocated`), which is not the lifecycle this client needs.
+
+**Why nothing was built.** The user asked for questions rather than assumptions, and the material
+does not settle the basics. It does not give the event name or endpoint for insert and update; it
+does not say what identifies an update's target; there is no sample response from the lookup; it
+does not say whether status is sent as the source value or the normalised one; and there is no
+captured payload. 18 numbered questions are in §22.11. §22.12 says which ones block which part.
+Items marked **Proposed** in §22 (tab name, `reference/lgim/`, a new credential set, the
+insert/update UI layout) are drafts, not decisions.
+
+**Research prompt.** The user asked for a prompt to establish *which data arrives at which
+status*. It is recorded in §22.7 and asks for a field × stage CSV matrix with confidence levels.
+It names neither the client nor the platform. Its output is to be reviewed by the user before any
+of it becomes a generation rule.
+
+**Open items.** Everything in §22.11. The first unblocking step is a captured insert payload, a
+captured update payload and a `REQ_DEAL_INFORMATION` response.
+
+## Changes — 2026-12-16 (later) — LGIM: round-1 answers folded into spec §22
+
+*Docs only: spec §22 rewritten in place (it was written earlier today and nothing depends on it),
+plus `plan.md` (decision, Phase 5, file map). No code, reference data or config changed.*
+
+**Answers received** (all 18 are recorded in §22.12):
+
+- Insert and update are the same event, `EVENT_NEW_ISSUANCE_DATA`, and the payload is the Bonds
+  payload plus the new fields.
+- `TRANCHE_STATUS` carries the **source** status; the platform derives deal and book status.
+- Never backwards; steps can be skipped; an insert can start at any status.
+- Every update carries the full tranche.
+- `TRPUser` for everything, on a separate host.
+- Formats as Bonds; booleans `TRUE/FALSE`; dates epoch ms.
+- Equity-only fields ignored; `CURRENT_TBOOK_SIZE` paused.
+- No email or compare.
+- Tab name `LGIM`.
+
+**What the new inputs showed:**
+
+- **`master/sample_response.json`** (the lookup reply) returns `DEAL_STATUS` and `BOOK_STATUS` per
+  tranche but not the source status (`TRANCHE_STATE` is null). The 8 stages map to 8 distinct
+  (deal, book) pairs, so the platform's stage is recoverable; the exact source status is not.
+- Only **30 of the 72** requested fields come back from the lookup; 30 of the 58 generated ones do
+  not. Because updates resend the full tranche, a **local deal store is required**, otherwise every
+  update re-draws the issuer's sector chain and ratings. This is proposed in §22.8.
+- The sample deal carries `GUIDANCE: 7.35%`, which Bonds never sends, so someone has posted an
+  update to it by hand. Its `CURRENT_LEVEL` reads `REVISED_GUIDANCE` (a field name) at stage 3, and
+  `TOTAL_ISSUANCES` is 23 with one tranche. Both are recorded as unexplained.
+- **Q17 (BICS `1x` vs `3x`) was answered from the workbook.** The `3x` tree is BICS Fixed Income:
+  71 level-2 codes, all Corp, with no level 3/4. The `1x`/`2x` tree is Equity. This matches
+  Bloomberg's own field description.
+- **Correction to the morning's §22.5.3.** The Classification orphans (7 at L3, 155 at L4) are all
+  outside the Corporate branch. The Corporate branch (`C › CA/CB/CC` › 20 › 71) chains with 0
+  orphans once the `***` leaf marker is stripped.
+- **`bonds_engine._gen_figi` violates Bloomberg's FIGI pattern.** It draws from base-36, so it
+  includes vowels. The sample's FIGI `BBGVI70MXOW7` fails `(BBG)[BCDFGHJKLMNPQRSTVWXYZ\d]{8}\d`.
+  Proposed: fix it for LGIM only; Bonds unchanged and not touched here.
+- The existing `reference/bonds/issuers.csv` is mostly not US/UK: of its 11,105 names, 2,046 carry
+  an unambiguous US/UK suffix.
+
+**Research prompt revised** (§22.7). The 13 excluded fields and the Bloomberg-caveats question are
+removed. The prompt now asks for typical status paths per deal type, the order of the four stage-4
+statuses, and issuer-vs-issue rating rules.
+
+**Open:** 10 round-2 questions in §22.13. **R1 blocks the update path:** what in an update payload
+identifies the existing tranche (the same `ISSUANCE_DATA_KEY`, or the lookup's `ISSUANCE_KEY` /
+`DEAL_ID`, and under which field name).
+
+## Changes — 2026-12-16 (latest) — LGIM: round-2 answers folded into spec §22
+
+*Docs only: spec §22 rewritten in place again, `plan.md` (decision, Phase 5, file map), and this
+entry. No code, reference data or config changed.*
+
+**Answers received (round 2, all in §22.13):**
+
+- An update can re-send the insert's `ISSUANCE_DATA_KEY` (the user verified this in Postman). The
+  platform ids, `ISSUANCE_KEY` (tranche) and `DEAL_ID` (deal), are the alternative.
+- A `144A/Reg S` tranche has two securities, each with its own ISIN / FIGI / CUSIP.
+- Statuses have an order within a stage (`GUIDANCE` → `REVISED` → `FINAL`).
+- One status applies per deal. A backward move warns but is not blocked.
+- List B is sent. Only Equity fields are dropped, so BICS L3/L4 and `EXPECTED_PRICING_DATE` come
+  back in.
+- Issuers: filter the existing list, add the new listed-companies file, as many as possible.
+- **Payload keys are the Genesis DB names.**
+
+**New inputs and what they showed:**
+
+- **`master/Genesis and BBG Field mapping.xlsx`** (95 rows). It gives each field's Genesis DB
+  name, UI name, **level** (6 Deal, 49 Tranche, 8 Security among the kept fields) and New/Existing
+  status. Three findings:
+  - **22 `DER_*` "LGIM Derived" fields** that were not in the 72. Whether they are sent is S3.
+  - `ISSUANCE_SECURITY_ID` heads the list. It is app-assigned.
+  - **`MIN_PIECE` / `MIN_INCREMENT` are crossed** in the sheet: `MIN_INCREMENT` → `MINIMUM_PIECE`.
+    This is harmless to the utility, but it would swap the two values in a real feed (S8). The
+    first round's table had noticed the same crossing in the workbook order and mapped by meaning.
+- **`master/US_UK_Listed_Companies.csv`**: 7,416 rows (5,845 US, 1,571 GB).
+  - **4 names exceed the app's `issuer_name` `varchar(100)`**, so they must be dropped.
+  - 144 names repeat (one row per share class), and 252 tickers are shared by two companies.
+  - `INDUSTRY` is two taxonomies: GB uses the 11 ICB industry names, US swaps `Financials` for
+    `Finance` and adds `Miscellaneous`. 199 rows are blank.
+  - It also includes non-US/UK companies listed in London or New York (*S.A.B. de C.V.*,
+    *Jardine Matheson*).
+- **The BICS question is now a real conflict, not a choice.** The client wants all four levels,
+  but Bloomberg's Fixed-Income BICS tree stops at level 2. Only the Equity tree reaches level 4.
+  Options and a recommendation are in S4.
+- The existing-list count is corrected from 2,046 to **2,064** (the first count missed names
+  ending in `.`).
+- The user's Postman key `BBG:BBGMA9ETCQX7-F` also fails Bloomberg's FIGI pattern (it contains an
+  `A` and an `E`), the same `_gen_figi` base-36 issue already noted.
+
+**Research prompt revised (§22.7):** BICS L3/L4 and `EXPECTED_PRICING_DATE` are added; it states
+the known within-stage order; and it asks where `FINAL SPREAD` sits, whether `IPT` / `NEW DEAL` are
+alternatives, and what BICS L3/L4 hold for a corporate bond.
+
+**Open:** 9 round-3 questions plus R10 (§22.14). **S1 blocks the insert payload:** how the
+security-level fields (`IS_144A`, `IS_REG_S`, `REG_RIGHTS`, `SEC_REGISTERED_SECURITY`, flat
+`ISIN`/`FIGI`) reach each of a tranche's two securities in a flat `DETAILS`.
+
+## Changes — 2026-12-16 (round 3) — LGIM: round-3 answers folded into spec §22
+
+*Docs only: spec §22, `plan.md`, and this entry. No code, reference data or config changed.*
+
+**Decided:**
+
+- **Securities.** The `SEC_144A_*` / `SEC_REGS_*` bundle is unchanged. Flat `ISIN` / `FIGI` /
+  `CUSIP` are added (`CUSIP` is a 64th generated key). `ISSUANCE_SECURITY_ID` is never sent.
+- **Updates** apply only to deals the tool created, via `ISSUANCE_DATA_KEY`.
+- **The 22 `DER_*` fields** are derived by the app and never sent.
+- **BICS uses the Equity tree at all four levels** (option a).
+- **Status sequence.** `IPT` and `NEW DEAL` can both arrive. `FINAL SPREAD` comes with or after
+  `FINAL GUIDANCE`. Re-sending the same status warns. The warning's sequence now has 11 positions,
+  two of them shared (spec §22.2).
+- **`EXPECTED_PRICING_DATE`** is one value per deal-tranche, stable across updates.
+- **Issuer-pool rules** agreed, with no invented names.
+
+**Measured, not assumed:**
+
+- **The issuer pool comes to ≈8,200** under the agreed rules (7,077 listed + 1,107 from the
+  existing list), using a draft legal-form list.
+- **The listed file's `INDUSTRY` maps one-to-one onto Equity BICS level 1.** There are 11 ICB
+  industry names and 11 sectors (`10`–`20`). Nine match by name; the other two are
+  `Telecommunications` → *Communications* and `Basic Materials` → *Materials*. So real companies
+  get their L1 from the data, not from a draw.
+- **Bonds draws `MINIMUM_PIECE` and `MINIMUM_INCREMENT` independently**, so it can send a piece
+  smaller than the increment. Proposed for LGIM: piece ≥ increment. Bonds is not changed.
+
+**Recorded as proposed, not decided:** the user's "keep it same" for the four new security-level
+booleans is read as *flat keys, no new prefixes*. The alternative reading, *not sent yet*, is
+put back to the user in T1.
+
+**Open (spec §22.15):**
+
+- T1 — flat keys on a two-security tranche;
+- T2 — `REFIX_FREQ` code or text (S5 went unanswered);
+- T3 — which date `EXPECTED_PRICING_DATE` carries;
+- T4 — whether the reverse moves inside a shared position warn;
+- R10 — the research run.
+
+Each question has a proposed answer. Reference data no longer has an open question.
+
+## Changes — 2026-12-16 (round 4) — LGIM: last questions closed; spec §22 is buildable
+
+*Docs only. No code, reference data or config changed.*
+
+The user accepted all four round-4 proposals (spec §22.15):
+
+- **T1:** the four security-level booleans (`IS_144A`, `IS_REG_S`, `REG_RIGHTS`,
+  `SEC_REGISTERED_SECURITY`) are sent now, as flat keys. On a `144A/Reg S` tranche:
+  - the flat `ISIN` / `FIGI` / `CUSIP` carry the 144A security's values;
+  - `IS_144A` = `IS_REG_S` = `TRUE`;
+  - `SEC_REGISTERED_SECURITY` = `FALSE`.
+
+  The full truth table is in §22.5.3.
+- **T2:** `REFIX_FREQ` is sent as the Bloomberg code (`4`), on floaters only.
+- **T3:** `EXPECTED_PRICING_DATE` is the insert date (UTC-midnight epoch ms), unchanged on
+  updates.
+- **T4:** the reverse moves inside a shared position (`NEW DEAL` → `IPT`, `FINAL SPREAD` →
+  `FINAL GUIDANCE`) don't warn.
+
+**State of §22:** no question is open. The remaining *Proposed* items are design proposals with no
+question attached: the deal store (§22.8), the tab layout (§22.9) and config (§22.10). The build
+follows them unless the user says otherwise. R10, the §22.7 research run, decides only which
+fields are populated at each status. It can arrive during the build: until then an insert
+populates every field.
+
+## LGIM build — slices S1–S7 (planned 2026-12-16)
+
+The LGIM tab (spec §22) is built in **seven slices, one fresh chat per slice**. The user opens a
+new chat and types **`start S<n>`**. The protocol that chat follows is in `CLAUDE.md` under
+*"LGIM slice builds"*. Everything a slice needs is in the repo — this section, spec §22, and the
+code — never in chat history.
+
+> **Naming.** `S1`–`S7` here are **build slices**. Spec §22.14 also has questions numbered
+> S1–S9. Those are answered and historical, and `start S<n>` never refers to them.
+
+### Status
+
+| Slice | What | Needs | Status | Date |
+|---|---|---|---|---|
+| S1 | Reference data | — | Not started | |
+| S2 | Insert engine (dry run) | S1 | Not started | |
+| S3 | Deal store + update engine (dry run) | S2 | Not started | |
+| S4 | Lookup client + backend wiring | S3 | Not started | |
+| S5 | Frontend tab | S4 | Not started | |
+| S6 | Live verification + close-out | S5, **user**: LGIM host + `TRPUser` password in Settings | Not started | |
+| S7 | Per-stage data (the §22.7 matrix) | S3, **user**: §22.7 research run and reviewed (R10) | Not started | |
+
+S1–S6 run in order. S7 is independent of S4–S6: it can run any time after S3, once the user has
+the reviewed research output. If S7 lands after S6, it ends with a short live re-check.
+
+**Before S1:** the tree currently carries uncommitted changes from earlier work:
+`bonds_engine.py`, `email_builder.py`, `db_reader.py`, `BondsTab.jsx`, `LoansTab.jsx` and the
+`master/*.md` docs. S2 builds on `bonds_engine.py`, and each slice's code review must see only
+that slice's changes, so those changes should be committed first. The S1 pre-flight checks this.
+
+**Rules that hold for every slice** (from spec §22 — do not relitigate):
+
+- **The Bonds tab's behaviour does not change.** LGIM *imports* `bonds_engine` helpers and never
+  edits them. If a helper can't be reused as it is, wrap it in `lgim_engine.py`. If even that is
+  impossible, stop and record why.
+- **Payload keys are Genesis DB names** (§22.5.2). The 22 `DER_*` keys, `ISSUANCE_SECURITY_ID`,
+  `ISSUANCE_KEY` and `DEAL_ID` are **never sent**.
+- **Issuer-level values are drawn once per deal and never re-drawn** (§22.6, the Munis rule).
+- **Dry run needs no host and no credentials** (CLAUDE.md, URLs).
+- **Tests are plain scripts, not pytest:** `cd backend` then
+  `.\.venv\Scripts\python.exe tests\test_<x>.py`, the same as `tests/test_munis.py`.
+
+---
+
+### S1 — Reference data
+
+**Goal:** `backend/reference/lgim/` holds the issuer pool and every Bloomberg vocabulary the
+engine needs. The engine reads them; it draws nothing that a CSV can supply.
+
+**Read:** spec §22.5.2 (field table), §22.5.5, §22.6, §22.11.
+For the pattern, `backend/reference/munis/_generate.py`.
+
+**Build:**
+
+- `backend/reference/lgim/_generate.py` — checked in, seeded, byte-stable, **never called at
+  runtime**. Its inputs:
+  - `master/US_UK_Listed_Companies.csv`
+  - `backend/reference/bonds/issuers.csv`
+  - the **Enum Values** tab of `master/Bloomberg Field Reference.xlsx` (`openpyxl` is already in
+    `requirements.txt`)
+- Its outputs:
+  - **`issuers.csv`** — one row per issuer, carrying **every issuer-level value**:
+    - `NAME`, `TICKER`, `COUNTRY` (US/GB), `INDUSTRY`
+    - BICS L1–L4 code + name, from the **Equity tree** (§22.5.5, S4 decision); L1 is read off
+      `INDUSTRY`
+    - Classification L1–L4 code + name, from the **Corporate branch**
+    - `NACE_CLASS_NAME`, `ID_BB_COMPANY`, and the issuer's Moody's rating
+  - The vocabulary CSVs the engine needs: `calc_types.csv` (code + description pairs),
+    `refix_freq.csv`, the long-term rating scales, and anything else §22.5.2 marks as an enum.
+- The authored mappings, as CSVs beside the outputs:
+  - `INDUSTRY` → Equity BICS L1
+  - BICS → Classification (Corporate branch)
+  - BICS → NACE
+- `reference_dirs.lgim` = `{BACKEND_DIR}/reference/lgim`, added to `config_manager._defaults()`
+  and `backend/environments.example.json`.
+
+**Decisions this slice makes — record each one in spec §22.6:**
+
+- the final legal-form drop list;
+- how `Miscellaneous`, blank-industry and existing-list issuers get an L1;
+- the two authored mappings (BICS → Classification, BICS → NACE);
+- how `ID_BB_COMPANY` is generated (Bloomberg pattern `\d{1,9}`);
+- the issuer-rating distribution.
+
+**Verify:** `backend/tests/test_lgim_reference.py`:
+
+- Pool count recorded; the expected figure is ≈8,200 (§22.6).
+- Names: every name ≤ 100 characters, upper case, unique after normalising. `COUNTRY` ∈ {US, GB}.
+- Chains:
+  - every BICS chain nests by prefix and exists in the enum;
+  - every Classification chain sits in the Corporate branch and nests;
+  - every `CALC_TYP` code/description pair exists in the enum.
+- Determinism: running `_generate.py` twice gives byte-identical output.
+
+**Review target:** `backend/reference/lgim/`, `backend/tests/test_lgim_reference.py`,
+`backend/config_manager.py`, `backend/environments.example.json`.
+
+---
+
+### S2 — Insert engine (dry run)
+
+**Goal:** `run_lgim` with `action: "insert"` generates a deal of N tranches at any of the 13
+statuses, and dumps every payload in dry run.
+
+**Read:** spec §22.2, §22.3, §22.5.3, §22.5.5, §22.11; §5 (the Bonds payload);
+`bonds_engine._build_tranche` / `_make_id_bundle`.
+
+**Build:** `backend/engines/lgim_engine.py`, following the engine contract in CLAUDE.md.
+
+- **Payload** = the Bonds payload (reuse by import) plus the **64 LGIM keys**: the 63 fields of
+  §22.5.3 and a flat `CUSIP`.
+- **Values:**
+  - `TRANCHE_STATUS` is the chosen **source** status.
+  - Registration flags follow the truth table in §22.5.3. Flat `ISIN` / `FIGI` / `CUSIP` are the
+    **144A** leg's on a `144A/Reg S` tranche.
+  - `MINIMUM_PIECE` ≥ `MINIMUM_INCREMENT`.
+  - Floaters carry `RESET_IDX`, `REFIX_FREQ` (Bloomberg **code**) and a floater `CALC_TYP` pair.
+  - `EXPECTED_PRICING_DATE` = the insert date, UTC-midnight epoch ms.
+  - Booleans are `"TRUE"` / `"FALSE"`; dates are epoch ms.
+- **FIGIs** — every FIGI in the payload (flat and `SEC_*`) matches
+  `(BBG)[BCDFGHJKLMNPQRSTVWXYZ\d]{8}\d`, and `ISSUANCE_DATA_KEY` = `BBG:<FIGI>-F` is built from
+  one of them.
+- **Params:** `action`, `tranches`, `status`, `currency`, `coupon_type`, `dry_run`, `ref_dir`.
+- **Status:** until S7, an insert at any status populates **every** field.
+- **Live path:** authenticate with the `lgim` credential set, then POST to the Bonds endpoint
+  (§5.1), with URLs built only on the non-dry-run path. It is written here and first exercised
+  live in S6.
+
+**Verify:** `backend/tests/test_lgim.py` runs every shape — 1/2/3 tranches × `144A` / `Reg S` /
+`144A/Reg S` × Fixed / Float × several statuses — repeated, because the generator is unseeded. It
+asserts:
+
+- all 64 keys are present;
+- no `DER_*` key, no `ISSUANCE_SECURITY_ID`;
+- formats, the registration truth table, and the flat-id = 144A-leg rule;
+- the FIGI regex, and piece ≥ increment;
+- issuer-level fields are identical across a deal's tranches **and** equal that issuer's
+  `issuers.csv` row;
+- `TRANCHE_STATUS` ∈ the 13 statuses;
+- the §22.11 column lengths.
+
+Also run the CLAUDE.md dry-run smoke test.
+
+**Review target:** `backend/engines/lgim_engine.py`, `backend/tests/test_lgim.py`.
+
+---
+
+### S3 — Deal store + update engine (dry run)
+
+**Goal:** inserted deals are remembered, and `action: "update"` re-sends a stored deal at a new
+status.
+
+**Read:** spec §22.2 (sequence table and warning rule), §22.3, §22.8; `backend/history_manager.py`
+(the pattern for a JSON store).
+
+**Build:**
+
+- **`backend/lgim_store.py`** — `lgim_deals.json` in `STATE_DIR` (`paths.py`), written
+  atomically. One record per deal, holding:
+  - environment name, issuer, created / updated timestamps;
+  - per tranche, the last-sent payload, `ISSUANCE_DATA_KEY` and last-sent status;
+  - the history of sent statuses.
+
+  Add `lgim_deals.json` to `.gitignore`, `.dockerignore` and `.graphifyignore`, next to
+  `history.json`.
+- **Insert** writes the store; a live insert writes it **after the ACK**.
+- **`action: "update"`** (`store_id`, `target_status`):
+  - applies one status to **every tranche** of the deal;
+  - re-sends each tranche's stored payload with only `TRANCHE_STATUS` changed (until S7) and the
+    same `ISSUANCE_DATA_KEY`;
+  - logs the §22.2 warning as a `warn` and **never blocks**;
+  - updates the store per tranche after its ACK.
+- The sequence table and warning rule live in **one place** (a constant in `lgim_engine.py`). S4
+  exposes it to the frontend, so it is never duplicated in JSX.
+
+**Proposed for this slice — record it in §22.8:** dry-run inserts are stored with
+`dry_run: true`. An update of a dry-run deal is forced to dry run. A dry-run update of a live deal
+previews only and leaves the store untouched. That way the whole update path can be exercised
+offline.
+
+**Verify:** `backend/tests/test_lgim_update.py`:
+
+- the warning rule over **all 13 × 13** status pairs against a hand-written expectation table;
+- the store survives a round trip;
+- an update changes nothing but `TRANCHE_STATUS`;
+- `ISSUANCE_DATA_KEY` and the issuer fields are unchanged across a chain of updates;
+- deals from another environment are not offered.
+
+Re-run `test_lgim.py`.
+
+**Review target:** `backend/lgim_store.py`, `backend/engines/lgim_engine.py`,
+`backend/tests/test_lgim_update.py`, the three ignore files.
+
+---
+
+### S4 — Lookup client + backend wiring
+
+**Goal:** the backend serves LGIM end to end: runs, the deal list, the status sequence, and the
+lookup.
+
+**Read:** spec §22.4, §22.10, §22.2 (the stage-pair fact); `routers/munis.py`,
+`routers/_shared.py`, `main.py`, `config_manager.py`.
+
+**Build:**
+
+- **Lookup** — `GET /gwf/REQ_DEAL_INFORMATION?REQUEST.ISSUER_NAME=…` as `TRPUser`, token in the
+  `SESSION_AUTH_TOKEN` header (§22.4.1). It returns per-tranche `DEAL_STATUS`, `BOOK_STATUS`
+  and the **stage** from the 8-pair table. An unknown pair gives stage `None` plus a warning.
+  Match tranches to the store by display name / currency / tenor, recording the rule in §22.4.
+- **Config** — a credential set `lgim` (`TRPUser`, blank password) in `config_manager._defaults()`
+  and `environments.example.json`.
+- **`backend/routers/lgim.py`**:
+  - `POST /run` (insert and update, by `action`), `GET /stream/{id}` and `POST /stop/{id}`, all
+    through `_shared`;
+  - `GET /deals` — the store, filtered to the active environment;
+  - `GET /statuses` — the sequence and the warning rule (from S3's constant);
+  - `GET /lookup/{store_id}` — plain REST, no SSE.
+- **`main.py`** mounts the router at `/api/lgim`.
+- **`_shared.py`** injects `ref_dir` and `env_name` for `tool == "lgim"`.
+- **Fixture** — copy `master/sample_response.json` to
+  `backend/tests/fixtures/lgim_lookup_response.json`.
+
+**Verify:** `backend/tests/test_lgim_lookup.py`:
+
+- the fixture parses to stage 3;
+- each of the 8 `(deal, book)` pairs maps to its stage, and an unknown pair maps to `None`;
+- every route answers through `fastapi.testclient` (`httpx` is installed): a dry-run insert, then
+  `/deals`, `/statuses`, and an update.
+
+Also `python -c "import main"` from `backend/`, and re-run all `test_lgim_*`.
+
+**Review target:** `backend/routers/lgim.py`, the lookup module, `backend/main.py`,
+`backend/routers/_shared.py`, `backend/config_manager.py`, `backend/environments.example.json`,
+`backend/tests/test_lgim_lookup.py`.
+
+---
+
+### S5 — Frontend tab
+
+**Goal:** a usable **LGIM** tab.
+
+**Read:** spec §22.9, §13, §14, §15; `frontend/src/tabs/MunisTab.jsx` (the template),
+`hooks/useRunState.js`, `components/LiveOutput.jsx`, `App.jsx`, `api.js`, `SettingsTab.jsx`,
+`HistoryTab.jsx`. JSX is thin in graphify, so read the files.
+
+**Build:**
+
+- **`frontend/src/tabs/LgimTab.jsx`:**
+  - **Insert** panel: tranches, starting status, currency, coupon type, dry run.
+  - **Update** panel:
+    - a deal picker (`GET /deals`);
+    - a tranche table showing the stored status, plus the platform status after **Look up**;
+    - one target-status dropdown with an **amber warning** for a backward or repeated status,
+      driven by `GET /statuses`;
+    - a **Publish** button.
+  - Live output, form persistence (§14), and a history record on finish (§13).
+- **`App.jsx`** gets the tab entry. **`api.js`** gets the wrappers.
+- **`SettingsTab.jsx`** gets an *LGIM credentials* group.
+- **`HistoryTab.jsx`** gets `TOOL_LABEL.lgim`. Re-run prefills and never auto-fires.
+
+**Verify:** `npm run build` passes. Then launch the app and, **in dry run**:
+
+- insert a 2-tranche deal;
+- pick it in Update;
+- publish a forward status, then a backward one — the amber warning shows, and the publish still
+  goes through;
+- check that History shows both runs.
+
+If no browser tool is available, say so in the report. Do not claim it was verified.
+
+**Review target:** `LgimTab.jsx`, `App.jsx`, `api.js`, `SettingsTab.jsx`, `HistoryTab.jsx`.
+
+---
+
+### S6 — Live verification + close-out
+
+**Needs the user first:** the LGIM environment created in Settings, with its host and the
+`TRPUser` password. The chat asks for this before doing anything else.
+
+**Do, in order, on the LGIM host:**
+
+1. A live insert of 1 deal, 2 tranches, `144A/Reg S`, at `IPT`.
+2. **Look up** — expect `Announced` / `Book Open` and stage 3 on both tranches.
+3. Update to `GUIDANCE`, then `REVISED GUIDANCE`, then `FINAL GUIDANCE`. Look up after each.
+   Expect the same `ISSUANCE_KEY` every time, and **no duplicate tranches**.
+4. Skip to `PRICED`. Look up — expect stage 8.
+5. Send one backward status: the tool warns, and the app's behaviour is recorded.
+
+**Close out:**
+
+- Fix NACKs. If a numeric-looking field needs to be a string, apply the CLAUDE.md string-typed
+  gotcha.
+- Write a live-verification record into spec §22 (as §20.21 did for ABS).
+- Add LGIM to CLAUDE.md's *What this is* list, and add an **LGIM** bullet under *Architecture &
+  conventions* covering what a future change must not break.
+- Mark §22's status *built*.
+
+**Verify:** the five steps above, each with its evidence (the lookup output). Re-run every backend
+test and `npm run build`.
+
+**Review target:** whatever the slice changed.
+
+---
+
+### S7 — Per-stage data (the §22.7 matrix)
+
+**Needs the user first:** the §22.7 research prompt run, the output reviewed, and the agreed matrix
+pasted into the chat. The slice records it in §22.7 and gets the user's approval **before** coding.
+
+**Build:** in `lgim_engine.py`, the stage → fields rules.
+
+- An **insert** at a later status carries every field known up to that stage, and leaves the rest
+  empty.
+- An **update** fills in the fields that arrive at the new stage, and evolves the values that
+  change: `IPTS` → `GUIDANCE` → `REVISED_GUIDANCE` → `FINAL_GUIDANCE` / `CURRENT_LEVEL`, then the
+  coupon at pricing, and so on.
+- **Issuer-level values still never change.** That makes the update path's "only
+  `TRANCHE_STATUS` changes" assertion in S3 obsolete; replace it, don't delete it.
+
+**Verify:** extend `test_lgim.py` / `test_lgim_update.py` so that each stage carries exactly the
+matrix's fields, and each changing field moves in the matrix's direction. If S6 is already done,
+repeat steps 1–4 of S6 live.
+
+**Review target:** `backend/engines/lgim_engine.py` and the two test files.

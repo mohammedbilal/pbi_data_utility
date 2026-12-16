@@ -694,6 +694,29 @@ def fetch_rows(env: Optional[Dict[str, Any]], ticker: Any, *,
                 if not keys and parents:
                     warnings.append("issuance rows carry no issuance_key, so no "
                                     "security rows could be reached.")
+
+                # Deal rows are also reached through their tranches, with no
+                # window. `deal_created_on` does not track the email: the app
+                # re-mints a deal row after ingest, or files new tranches under
+                # a deal its ticker already had — live, a HIROP deal was stamped
+                # 14h after its send while its tranches sat inside the window.
+                # The ticker + window select alone therefore reported a deal the
+                # application had in fact created as "never created".
+                deal_ids = sorted({str(r.get("deal_id")) for r in parents
+                                   if r.get("deal_id")})
+                sql, params = build_identifier_select("issuance_deal", cfg,
+                                                      deal_ids=deal_ids, row_cap=cap)
+                if sql:
+                    cur.execute(sql, params)
+                    seen = {r.get(DEAL_KEY_COLUMN) for r in fetched["issuance_deal"]}
+                    linked = [dict(r) for r in cur.fetchall()
+                              if r.get(DEAL_KEY_COLUMN) not in seen]
+                    # Linked first, so the comparator's ticker match prefers the
+                    # deal the tranches actually belong to.
+                    fetched["issuance_deal"] = linked + fetched["issuance_deal"]
+                    linked_deal_ids = {r.get(DEAL_KEY_COLUMN) for r in linked}
+                else:
+                    linked_deal_ids = set()
     except DbUnavailable:
         raise
     except Exception as exc:
@@ -720,7 +743,8 @@ def fetch_rows(env: Optional[Dict[str, Any]], ticker: Any, *,
     for table in TABLES:
         keep = []
         for row in fetched[table]:
-            if not in_window(row, table, window):
+            linked = table == "issuance_deal" and row.get(DEAL_KEY_COLUMN) in linked_deal_ids
+            if not linked and not in_window(row, table, window):
                 dropped_window += 1
                 continue
             keep.append(row)

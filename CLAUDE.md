@@ -101,6 +101,55 @@ npm run build      # production build sanity check (no terminal use in normal fl
 
 - **A randomised field makes a deterministic schema rule look intermittent.** `IS_ROADSHOW` is drawn at ~20%, which is why the `MANDATE_TEXT` requirement surfaced on one live step and vanished on its re-run. When a NACK appears on a step whose axis shouldn't touch the failing rule, **diff the two payloads** rather than re-running — a re-run of an unseeded generator is not a controlled experiment.
 
+## LGIM slice builds — `start S<n>`
+
+The LGIM tab (spec §22) is built in slices **S1–S7**, one fresh chat each. The plan, with each
+slice's goal, files, verification and review target, plus the **status table**, is in
+`master/implementation.md` under **"LGIM build — slices S1–S7"**. When the user says
+**`start S<n>`**, it means that slice. It never means the S1–S9 *questions* in spec §22.14, which
+are answered history.
+
+Follow these steps in order:
+
+1. **Pre-flight.**
+   - Read the slice's block and the status table.
+   - If a slice it **needs** is not *Done*, stop and say so.
+   - If it needs something from the user (S6: LGIM host + `TRPUser` password; S7: the reviewed
+     research output), ask for that first.
+   - Run `git status`. If there are uncommitted changes outside this slice's files, tell the user
+     and ask whether to continue. The code review must see only this slice.
+2. **Read only what the slice names.** That means its block, the spec §22 subsections it lists
+   (jump with `graphify explain "22.x …"`, don't read all of §22), and the files it touches.
+3. **Build only that slice.** Never start the next one. Hold the "rules for every slice" in its
+   section — above all, **Bonds behaviour does not change**.
+4. **Verify.**
+   - Run the slice's tests, then **every** backend test (`cd backend`, then
+     `.\.venv\Scripts\python.exe tests\test_<x>.py` for each file in `tests/`).
+   - Run `python -c "import main"` from `backend/`.
+   - Run `npm run build` if any JSX changed.
+   - Never report a step done because "the code looks right".
+5. **Code review — at most 2 rounds.**
+   - Invoke the `code-review` skill at `high`, targeting the slice's **review target** paths.
+   - After each round, fix every real finding, then re-run step 4. For a finding you judge wrong,
+     don't fix it; record why.
+   - Run round 2 **only if round 1 led to fixes**, to check them.
+   - After round 2 **stop**, even if findings remain. List the leftovers as open items.
+   - Fixes stay inside the slice's scope. A finding about pre-existing code is recorded, not fixed.
+6. **Record.**
+   - Flip the slice's status row to *Done* with the date.
+   - Add a dated `implementation.md` entry: files touched, decisions made, deviations from spec,
+     review findings fixed and declined, and open items.
+   - If the slice made or changed a decision, write it into spec §22 in the same session. An
+     unrecorded deviation breaks every later slice.
+   - Run `graphify update .` **from the repo root**.
+7. **Hand off.** Don't commit unless the user asks; offer to commit the slice. End with a short
+   report covering:
+   - what was built;
+   - the verification evidence (commands and pass counts);
+   - review results, round by round;
+   - open items;
+   - the next step: `start S<n+1>`, or what the user must supply first.
+
 ## When making changes
 
 - Keep `master/*.md` in sync — especially `implementation.md` (add to the dated changelog) and `spec.md` (parameters/behaviour).
