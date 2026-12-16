@@ -1,7 +1,12 @@
-"""LGIM engine — spec §22. Build slice S2: insert (dry run, plus the live path S6 exercises).
+"""LGIM engine — spec §22. Slices S2 (insert) and S3 (deal store + update).
 
-One run = one deal of N tranches at a chosen source status (§22.2), posted one tranche
-per request to the Bonds endpoint (§5.1, §22.3).
+Two actions, both posting one tranche per request to the Bonds endpoint (§5.1, §22.3):
+
+* ``insert`` — one deal of N tranches at a chosen source status (§22.2), remembered in
+  the deal store (`lgim_store`, §22.8).
+* ``update`` — one stored deal re-sent at a target status: every tranche, its stored
+  payload with only ``TRANCHE_STATUS`` changed (until S7), same ``ISSUANCE_DATA_KEY``.
+  A backward or repeated status warns and is never blocked (R5, S6).
 
 **The payload is the Bonds payload plus 64 LGIM keys** (§22.5.3: 63 fields and a flat
 `CUSIP`). The Bonds half comes from `bonds_engine._build_tranche`, *imported and never
@@ -16,18 +21,21 @@ and SECURITY_DES / BENCHMARK_FOR_PRICING print those numbers.
 """
 from __future__ import annotations
 
+import copy
 import csv
 import hashlib
 import json
 import queue
 import random
 import threading
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+import lgim_store
 from engines.bonds_engine import (
     BOND_SENIORITY, BOOKRUNNERS, RefData as BondsRefData, _TickerMinter, _build_tranche,
     _epoch_ms, _figi_check, _normalize_url,
@@ -38,10 +46,42 @@ from paths import BACKEND_DIR
 DEFAULT_REF_DIR = BACKEND_DIR / "reference" / "lgim"
 DEFAULT_BONDS_REF_DIR = BACKEND_DIR / "reference" / "bonds"
 
-# §22.2 — the 13 source statuses, in sequence order, spelled as sent.
-STATUSES = ["MANDATE", "TALK", "REVISED TALK", "IPT", "NEW DEAL", "GUIDANCE",
-            "REVISED GUIDANCE", "FINAL GUIDANCE", "FINAL SPREAD", "FINAL TERMS",
-            "LAUNCH", "ALLOCATION OUT", "PRICED"]
+# §22.2 — THE status table. The one place it lives: the warning rule below reads it,
+# and S4 serves it to the frontend, so it is never duplicated in JSX. Rows are the
+# source statuses in sequence order, spelled as sent: (status, position, stage,
+# normalised deal status, normalised book status). Statuses sharing a position
+# (IPT · NEW DEAL, FINAL GUIDANCE · FINAL SPREAD) move between each other silently.
+STATUS_TABLE = [
+    ("MANDATE",          1,  1, "Investor Call", "Pending"),
+    ("TALK",             2,  2, "Talk",          "Pending"),
+    ("REVISED TALK",     3,  2, "Talk",          "Pending"),
+    ("IPT",              4,  3, "Announced",     "Book Open"),
+    ("NEW DEAL",         4,  3, "Announced",     "Book Open"),
+    ("GUIDANCE",         5,  4, "Update",        "Book Open"),
+    ("REVISED GUIDANCE", 6,  4, "Update",        "Book Open"),
+    ("FINAL GUIDANCE",   7,  4, "Update",        "Book Open"),
+    ("FINAL SPREAD",     7,  4, "Update",        "Book Open"),
+    ("FINAL TERMS",      8,  5, "Final Terms",   "Book Open"),
+    ("LAUNCH",           9,  6, "Final Terms",   "Book Closed"),
+    ("ALLOCATION OUT",  10,  7, "Allocated",     "Book Closed"),
+    ("PRICED",          11,  8, "Pricing",       "Book Closed"),
+]
+STATUSES = [row[0] for row in STATUS_TABLE]
+POSITION = {row[0]: row[1] for row in STATUS_TABLE}
+
+
+def transition_warning(current: Optional[str], target: str) -> Optional[str]:
+    """The §22.2 rule: warn when the target **is** the current status, or sits at a
+    **lower position**. Never blocks — the caller logs it and carries on (R5)."""
+    if current not in POSITION:
+        return None                                     # nothing sent yet
+    if target == current:
+        return (f"Re-sending the current status {target} — the app will not move the "
+                f"deal (sent anyway)")
+    if POSITION[target] < POSITION[current]:
+        return (f"{current} → {target} moves backward — it will not work on the app "
+                f"(sent anyway)")
+    return None
 
 REGISTRATION_TYPES = ["144A", "Reg S", "144A/Reg S"]
 COUPON_TYPES = ["Fixed", "Float", "Prelim", "Mixed"]
@@ -314,10 +354,13 @@ def _lgim_fields(det: Dict[str, Any], ref: LgimRef, issuer: Dict[str, str],
 
 def build_insert(ref: LgimRef, bonds_ref: BondsRefData, minter: _TickerMinter, n: int,
                  status: str, currency: Optional[str], coupon_type: Optional[str],
-                 registration: Optional[str]) -> List[Dict[str, Any]]:
+                 registration: Optional[str],
+                 avoid_issuers: frozenset = frozenset()) -> List[Dict[str, Any]]:
     """One deal of `n` tranches at source status `status`, every field populated (until
-    S7 decides which arrive at which status, §22.7)."""
-    issuer = random.choice(ref.issuers)
+    S7 decides which arrive at which status, §22.7). `avoid_issuers` are names that
+    already have a live deal in this environment (`lgim_store`)."""
+    pool = [r for r in ref.issuers if r["NAME"] not in avoid_issuers] or ref.issuers
+    issuer = random.choice(pool)
     name, iso = issuer["NAME"], issuer["COUNTRY"]
     ticker = minter.mint(name, preferred=issuer["TICKER"] or None)
     ccy = currency or random.choice([c for c in bonds_ref.currencies if c in CCY_CONVENTIONS]
@@ -423,17 +466,132 @@ def _choice_param(params: Dict[str, Any], key: str, allowed: List[str], log,
     return raw
 
 
+def _authenticate(env: Dict[str, Any], log) -> str:
+    """`/sm/event-login-auth` as `credentials.lgim` (§22.10). Live runs only."""
+    host = env.get("host_name", "")
+    creds = env.get("credentials", {}).get("lgim", {})
+    username, password = creds.get("username", ""), creds.get("password", "")
+    if not username:
+        # Settings has no field for it yet (§22.10; the tab lands in S5).
+        raise RuntimeError("No 'lgim' credential set in this environment — add "
+                           "credentials.lgim {username, password} to it in environments.json")
+    log(f"Authenticating as {username} ...")
+    try:
+        resp = requests.post(
+            join_url(host, "/sm/event-login-auth"),
+            headers={"Content-Type": "application/json", "SOURCE_REF": "12345"},
+            json={"MESSAGE_TYPE": "TXN_LOGIN_AUTH", "SERVICE_NAME": "AUTH_MANAGER",
+                  "DETAILS": {"USER_NAME": username, "PASSWORD": password}},
+            timeout=30, verify=env.get("verify_ssl", True))
+    except requests.RequestException as exc:
+        raise RuntimeError(f"Auth connection error: {exc}")
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Auth failed (HTTP {resp.status_code}): {resp.text[:300]}")
+    try:
+        body = resp.json()
+        token = body.get("SESSION_AUTH_TOKEN") or body.get("DETAILS", {}).get("SESSION_AUTH_TOKEN")
+    except Exception:
+        token = None
+    if not token:
+        raise RuntimeError("No SESSION_AUTH_TOKEN in auth response")
+    log("Authenticated.")
+    return token
+
+
+class _Sender:
+    """Posts (or, in a dry run, dumps) one deal's tranches in order, stopping cleanly.
+    `on_ack(payload)` runs after each ACK — and after each dumped tranche of a dry run
+    that is to be stored — which is where the store is written (§22.8)."""
+
+    def __init__(self, env: Dict[str, Any], token: Optional[str], dry_run: bool,
+                 sleep_s: float, stop_event: threading.Event, log) -> None:
+        self.env, self.dry_run, self.sleep_s, self.stop, self.log = (
+            env, dry_run, sleep_s, stop_event, log)
+        self.url = "" if dry_run else _normalize_url(
+            join_url(env.get("host_name", ""), "/gwf//event_new_issuance_data"))
+        # Bonds' headers verbatim (bonds_engine._run), so S6 changes one thing at a time.
+        self.headers = {"Content-Type": "application/json", "Accept": "*/*",
+                        "Cache-Control": "no-cache", "User-Agent": "PostmanRuntime/7.48.0",
+                        "SESSION_AUTH_TOKEN": token, "Connection": "keep-alive"}
+        self.sess = None if dry_run else requests.Session()
+        self.ok = self.err = self.total = 0
+
+    def send(self, tranches: List[Dict[str, Any]], on_ack) -> None:
+        n = len(tranches)
+        for k, t in enumerate(tranches, 1):
+            if self.stop.is_set():
+                self.log("Stopped.", "warn")
+                return
+            det = t["DETAILS"]
+            tag = (f"  [T{k}/{n}] {det['PRELIMINARY_SECURITY_TENOR']} {det['COUPON_TYPE']} "
+                   f"{det['ISSUANCE_DATA_KEY']} → {det['TRANCHE_STATUS']}")
+            self.total += 1
+            if self.dry_run:
+                self.ok += 1
+                self.log(f"{tag} DRY RUN")
+                self.log(json.dumps(t, indent=2))
+                on_ack(t)
+            else:
+                nack = _post(self.sess, self.url, self.headers, t, self.env.get("verify_ssl", True))
+                if nack is None:
+                    self.ok += 1
+                    self.log(f"{tag} ACK", "success")
+                    on_ack(t)
+                else:
+                    self.err += 1
+                    self.log(f"{tag} FAILED — {nack[0]}", "error")
+                    for extra in nack[1:]:          # every ERROR entry (CLAUDE.md, NACK logging)
+                        self.log(f"  also — {extra}", "error")
+            if k < n and not self.dry_run and not _interruptible_sleep(self.sleep_s, self.stop):
+                self.log("Stopped.", "warn")
+                return
+
+
 def _run(params: Dict[str, Any], env: Dict[str, Any],
          stop_event: threading.Event, log_queue: queue.Queue) -> None:
 
     def log(msg: str, level: str = "info") -> None:
         log_queue.put({"type": "log", "level": level, "msg": msg})
 
-    action = str(params.get("action") or "insert").strip().lower()
-    if action != "insert":
-        raise RuntimeError(f"Unsupported action '{action}' — only 'insert' exists yet")
+    def summary(ok: int = 0, err: int = 0, total: int = 0) -> None:
+        log_queue.put({"type": "summary", "success": ok, "failed": err, "total": total})
 
+    action = str(params.get("action") or "insert").strip().lower()
+    if action not in ("insert", "update"):
+        raise RuntimeError(f"Unsupported action '{action}' — 'insert' or 'update'")
     dry_run = bool(params.get("dry_run", False))
+    env_name = str(params.get("env_name") or "")
+    try:
+        raw = params.get("sleep_ms")
+        sleep_s = (100 if raw in (None, "") else int(raw)) / 1000
+    except (TypeError, ValueError):
+        log(f"sleep_ms must be an integer (got {params.get('sleep_ms')!r}) — using 100", "warn")
+        sleep_s = 0.1
+    run_id = uuid.uuid4().hex[:8]
+
+    if action == "update":
+        _update(params, env, env_name, dry_run, sleep_s, run_id, stop_event, log, summary)
+    else:
+        _insert(params, env, env_name, dry_run, sleep_s, run_id, stop_event, log, summary)
+
+
+def _require_env_name(env_name: str) -> None:
+    """The store is per environment (§22.10): a live deal stored under no name could
+    later be "updated" against another environment's host. The router injects it."""
+    if not env_name:
+        raise RuntimeError("No env_name for a live run — the LGIM router must pass the "
+                           "active environment's name")
+
+
+def _report_unstored(keys: List[str], log) -> None:
+    if keys:
+        log(f"  ⚠ {len(keys)} sent tranche(s) are NOT recorded in the deal store, which is "
+            f"now behind the platform for: {', '.join(keys)}", "error")
+
+
+def _insert(params, env, env_name, dry_run, sleep_s, run_id, stop_event, log, summary) -> None:
+    if not dry_run:
+        _require_env_name(env_name)
     raw = params.get("tranches")
     try:
         n = 1 if raw in (None, "") else int(raw)
@@ -448,12 +606,6 @@ def _run(params: Dict[str, Any], env: Dict[str, Any],
                                  lambda s: {"144A": "144A", "REG S": "Reg S",
                                             "144A/REG S": "144A/Reg S"}.get(s.upper(), s))
     currency = _choice_param(params, "currency", list(CCY_CONVENTIONS), log, str.upper)
-    try:
-        raw = params.get("sleep_ms")
-        sleep_s = (100 if raw in (None, "") else int(raw)) / 1000
-    except (TypeError, ValueError):
-        log(f"sleep_ms must be an integer (got {params.get('sleep_ms')!r}) — using 100", "warn")
-        sleep_s = 0.1
 
     # An environments.json seeded before S1 has no reference_dirs.lgim — fall back.
     ref_dir = Path(params.get("ref_dir") or DEFAULT_REF_DIR)
@@ -462,88 +614,148 @@ def _run(params: Dict[str, Any], env: Dict[str, Any],
     ref = LgimRef(ref_dir)
     bonds_ref = BondsRefData(bonds_ref_dir)
     log(f"Reference data ready — {len(ref.issuers)} issuers.")
+    # Read before auth, so an unreadable store fails a live run before anything is sent.
+    # A dry run carries on without it (CLAUDE.md: a dry run must always work).
+    try:
+        tickers, issuers = lgim_store.live_tickers_and_issuers(env_name)
+    except RuntimeError as exc:
+        if not dry_run:
+            raise
+        log(f"⚠ {exc} — the deal will not be stored", "warn")
+        tickers, issuers = set(), set()
+        store_ok = False
+    else:
+        store_ok = True
+    if issuers and all(r["NAME"] in issuers for r in ref.issuers):
+        log("⚠ Every issuer already has a live deal here — reusing one, so the issuer-name "
+            "lookup (§22.4) will match more than one deal", "warn")
 
-    # ── Auth (live only — a dry run needs no host and no credentials) ─────────
     if stop_event.is_set():
         log("Stopped.", "warn")
-        log_queue.put({"type": "summary", "success": 0, "failed": 0, "total": 0})
-        return
+        return summary()
     token = None
     if dry_run:
         log("DRY RUN — generating payloads only, nothing will be sent.", "warn")
     else:
-        host = env.get("host_name", "")
-        creds = env.get("credentials", {}).get("lgim", {})
-        username, password = creds.get("username", ""), creds.get("password", "")
-        if not username:
-            # Settings has no field for it yet (§22.10; the tab lands in S5).
-            raise RuntimeError("No 'lgim' credential set in this environment — add "
-                               "credentials.lgim {username, password} to it in environments.json")
-        log(f"Authenticating as {username} ...")
-        try:
-            resp = requests.post(
-                join_url(host, "/sm/event-login-auth"),
-                headers={"Content-Type": "application/json", "SOURCE_REF": "12345"},
-                json={"MESSAGE_TYPE": "TXN_LOGIN_AUTH", "SERVICE_NAME": "AUTH_MANAGER",
-                      "DETAILS": {"USER_NAME": username, "PASSWORD": password}},
-                timeout=30, verify=env.get("verify_ssl", True))
-        except requests.RequestException as exc:
-            raise RuntimeError(f"Auth connection error: {exc}")
-        if resp.status_code >= 400:
-            raise RuntimeError(f"Auth failed (HTTP {resp.status_code}): {resp.text[:300]}")
-        try:
-            body = resp.json()
-            token = body.get("SESSION_AUTH_TOKEN") or body.get("DETAILS", {}).get("SESSION_AUTH_TOKEN")
-        except Exception:
-            token = None
-        if not token:
-            raise RuntimeError("No SESSION_AUTH_TOKEN in auth response")
-        log("Authenticated.")
-
+        token = _authenticate(env, log)
     if stop_event.is_set():
         log("Stopped.", "warn")
-        log_queue.put({"type": "summary", "success": 0, "failed": 0, "total": 0})
-        return
+        return summary()
 
-    tranches = build_insert(ref, bonds_ref, _TickerMinter(), n, status, currency,
-                            coupon_type, registration)
+    tranches = build_insert(ref, bonds_ref, _TickerMinter(tickers), n, status, currency,
+                            coupon_type, registration, frozenset(issuers))
     d0 = tranches[0]["DETAILS"]
     log(f"[INSERT] {d0['ISSUER_NAME']} ({d0['ISSUER_TICKER']}) — {n} tranche(s) · "
         f"{status} · {d0['REGISTRATION_TYPE']} · {d0['TRANCHE_CURRENCY']}")
 
-    url = "" if dry_run else _normalize_url(join_url(env.get("host_name", ""),
-                                                     "/gwf//event_new_issuance_data"))
-    # Bonds' headers verbatim (bonds_engine._run), so S6 changes one thing at a time.
-    headers = {"Content-Type": "application/json", "Accept": "*/*", "Cache-Control": "no-cache",
-               "User-Agent": "PostmanRuntime/7.48.0", "SESSION_AUTH_TOKEN": token,
-               "Connection": "keep-alive"}
-    sess = requests.Session()
-    ok = err = total = 0
-    for k, t in enumerate(tranches, 1):
-        if stop_event.is_set():
-            log("Stopped.", "warn")
-            break
-        det = t["DETAILS"]
-        tag = f"  [T{k}/{n}] {det['PRELIMINARY_SECURITY_TENOR']} {det['COUPON_TYPE']} " \
-              f"{det['ISSUANCE_DATA_KEY']}"
-        total += 1
-        if dry_run:
-            ok += 1
-            log(f"{tag} DRY RUN")
-            log(json.dumps(t, indent=2))
-        else:
-            nack = _post(sess, url, headers, t, env.get("verify_ssl", True))
-            if nack is None:
-                ok += 1
-                log(f"{tag} ACK", "success")
-            else:
-                err += 1
-                log(f"{tag} FAILED — {nack[0]}", "error")
-                for extra in nack[1:]:              # every ERROR entry (CLAUDE.md, NACK logging)
-                    log(f"  also — {extra}", "error")
-        if k < n and not dry_run and not _interruptible_sleep(sleep_s, stop_event):
-            log("Stopped.", "warn")
-            break
+    stored: Dict[str, Any] = {"id": None, "broken": False, "unstored": []}
 
-    log(f"Done — Success={ok}  Failed={err}  Total={total}", "success" if err == 0 else "warn")
-    log_queue.put({"type": "summary", "success": ok, "failed": err, "total": total})
+    def on_ack(payload: Dict[str, Any]) -> None:
+        if not store_ok:
+            return
+        key = payload["DETAILS"]["ISSUANCE_DATA_KEY"]
+        if stored["broken"]:
+            # Once the deal could not be created, later tranches are not stored either:
+            # a second create would split one platform deal into two store records.
+            stored["unstored"].append(key)
+            return
+        try:
+            if stored["id"] is None:
+                stored["id"] = lgim_store.create_deal(env_name, dry_run, payload, run_id)
+                log(f"  ⊞ Stored as deal {stored['id']}"
+                    + (" (dry run — updates of it stay dry runs)" if dry_run else ""))
+            else:
+                lgim_store.record_sent(stored["id"], payload, run_id, "insert")
+        except Exception as exc:
+            log(f"  ⚠ Deal store write failed — {exc}", "error")
+            stored["unstored"].append(key)
+            if stored["id"] is None:
+                stored["broken"] = True
+
+    sender = _Sender(env, token, dry_run, sleep_s, stop_event, log)
+    sender.send(tranches, on_ack)
+    if stored["unstored"]:
+        _report_unstored(stored["unstored"], log)
+    elif sender.ok == 0 and not dry_run:
+        log("  Nothing was ACKed — the deal was not stored.", "warn")
+    log(f"Done — Success={sender.ok}  Failed={sender.err}  Total={sender.total}",
+        "success" if sender.err == 0 else "warn")
+    summary(sender.ok, sender.err, sender.total)
+
+
+def _update(params, env, env_name, dry_run, sleep_s, run_id, stop_event, log, summary) -> None:
+    store_id = str(params.get("store_id") or "").strip()
+    target = str(params.get("target_status") or "").strip().upper()
+    if not store_id:
+        raise RuntimeError("update needs a store_id — pick a deal from the store")
+    if target not in POSITION:
+        raise RuntimeError(f"target_status {params.get('target_status')!r} is not one of "
+                           f"the 13 statuses")
+    deal = lgim_store.get_deal(store_id)
+    if deal is None:
+        raise RuntimeError(f"No stored LGIM deal {store_id!r}")
+    if deal.get("env") != env_name:
+        raise RuntimeError(f"Deal {store_id} belongs to environment {deal.get('env')!r}, "
+                           f"not {env_name!r} — switch environment to update it")
+
+    # §22.8 (S3): a dry-run deal never reached the platform, so its updates are dry runs
+    # too, recorded in the store; a dry-run update of a live deal is a preview only.
+    if deal["dry_run"] and not dry_run:
+        log("Deal was inserted as a dry run — this update is forced to dry run.", "warn")
+        dry_run = True
+    write_store = deal["dry_run"] or not dry_run
+    if not dry_run:
+        _require_env_name(env_name)
+    if dry_run:
+        log("DRY RUN — " + ("updating the dry-run deal in the store, nothing will be sent."
+                            if write_store else
+                            "preview only: nothing sent, the store is left untouched."), "warn")
+
+    # One status per deal (R4) — but a NACK or Stop mid-run leaves tranches apart. Then
+    # the move is judged per tranche: backward if *any* tranche would go back (judged
+    # from the most advanced), and a "re-send" only if *every* tranche is already there.
+    # Re-sending the target to the tranches that missed it is a forward move.
+    statuses = [t["status"] for t in deal["tranches"]]
+    hi = max(statuses, key=lambda st: POSITION.get(st, 0))
+    if len(set(statuses)) > 1:
+        log(f"⚠ Tranches disagree after an incomplete earlier run: {', '.join(statuses)}",
+            "warn")
+        warning = (transition_warning(hi, target)
+                   if POSITION[target] < POSITION.get(hi, 0) else None)
+    else:
+        warning = transition_warning(hi, target)
+    log(f"[UPDATE] {deal['issuer']} ({deal['ticker']}) deal {store_id} — "
+        f"{len(deal['tranches'])} tranche(s) · {'/'.join(dict.fromkeys(statuses))} → {target}")
+    if warning:
+        log(f"⚠ {warning}", "warn")
+
+    if stop_event.is_set():
+        log("Stopped.", "warn")
+        return summary()
+    token = None if dry_run else _authenticate(env, log)
+
+    # The full stored tranche, with only the status changed (S3; S7 will vary fields
+    # by status). Same ISSUANCE_DATA_KEY, so the platform updates rather than inserts.
+    tranches = []
+    for t in deal["tranches"]:
+        payload = copy.deepcopy(t["payload"])
+        payload["DETAILS"]["TRANCHE_STATUS"] = target
+        tranches.append(payload)
+
+    unstored: List[str] = []
+
+    def on_ack(payload: Dict[str, Any]) -> None:
+        if not write_store:
+            return
+        try:
+            lgim_store.record_sent(store_id, payload, run_id, "update")
+        except Exception as exc:
+            log(f"  ⚠ Deal store write failed — {exc}", "error")
+            unstored.append(payload["DETAILS"]["ISSUANCE_DATA_KEY"])
+
+    sender = _Sender(env, token, dry_run, sleep_s, stop_event, log)
+    sender.send(tranches, on_ack)
+    _report_unstored(unstored, log)
+    log(f"Done — Success={sender.ok}  Failed={sender.err}  Total={sender.total}",
+        "success" if sender.err == 0 else "warn")
+    summary(sender.ok, sender.err, sender.total)

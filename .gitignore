@@ -24,6 +24,8 @@ master/MUNIS_DATA.csv
 
 # Histoty file
 /backend/history.json
+/backend/lgim_deals.json
+/backend/.lgim_deals.*.tmp
 
 # Local Claude settings
 .claude/

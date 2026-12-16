@@ -26,6 +26,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from engines.bonds_engine import _figi_check  # noqa: E402
+import lgim_store  # noqa: E402
+import atexit  # noqa: E402
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
+
+# Dry-run inserts are stored (S3) — keep them out of the real lgim_deals.json.
+_TMP = tempfile.mkdtemp(prefix="lgim_test_")
+atexit.register(shutil.rmtree, _TMP, ignore_errors=True)
+lgim_store.STORE_PATH = Path(_TMP) / "lgim_deals.json"
 from engines.lgim_engine import _post, run_lgim  # noqa: E402
 
 REF = Path(__file__).resolve().parent.parent / "reference" / "lgim"
@@ -213,7 +222,9 @@ def assert_tranche(det: dict, shape: dict) -> None:
                   "COUNTRY_OF_ISSUE", "RISK_COUNTRY"):
             check(det[k] == row["COUNTRY"], f"{sid}: {k}={det[k]} but issuer is {row['COUNTRY']}")
         if row["TICKER"]:
-            check(det["ISSUER_TICKER"] == row["TICKER"], f"{sid}: ticker not the issuer's own")
+            # The minter upper-cases (_TickerMinter); 4 rows carry lower-case tickers.
+            check(det["ISSUER_TICKER"] == row["TICKER"].strip().upper(),
+                  f"{sid}: ticker not the issuer's own")
     check(det["RTG_MDY_ISSUER"] == det["ISSUER_RATING"].split("/")[0], f"{sid}: RTG_MDY_ISSUER")
 
     if det["COUPON_TYPE"] == "Prelim":

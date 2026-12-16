@@ -9,6 +9,8 @@ master
 backend/.venv
 backend/expected
 backend/history.json
+backend/lgim_deals.json
+backend/.lgim_deals.*.tmp
 backend/tests
 frontend/dist
 data

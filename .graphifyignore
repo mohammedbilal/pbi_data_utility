@@ -9,5 +9,7 @@ backend/.venv/
 
 # Runtime state, not source
 backend/history.json
+backend/lgim_deals.json
+backend/.lgim_deals.*.tmp
 backend/expected/
 graphify-out/

@@ -3625,6 +3625,115 @@ populates every field.
   Ticker uniqueness across stored deals belongs with the deal store.
 - **Pre-existing, unchanged:** `test_abs_slice2` (`ASSET_TYPE`) and flaky `test_munis`.
 
+## Changes — 2026-12-16 (S3) — LGIM build slice S3: deal store + update engine (dry run)
+
+*A new store module, the update action in the engine, and their test. No router, UI or config
+change. `bonds_engine.py` is untouched.*
+
+**Files**
+
+- New: `backend/lgim_store.py`.
+  - It manages `lgim_deals.json` in `STATE_DIR`.
+  - Functions: `create_deal`, `record_sent`, `get_deal` (returns a copy), `list_deals(env,
+    live_only)` (no payloads), and `live_tickers_and_issuers(env)`.
+- `backend/engines/lgim_engine.py`:
+  - `STATUS_TABLE` and `transition_warning` (the single home of the §22.2 table and rule);
+  - `action: "update"` (`_update`);
+  - the insert now writes the store after each ACK;
+  - the auth and send loop are factored into `_authenticate` / `_Sender`, shared by both actions;
+  - `build_insert` gains `avoid_issuers`;
+  - a new insert's `_TickerMinter` is seeded with the environment's live tickers. This closes S2's
+    open item.
+- New: `backend/tests/test_lgim_update.py`.
+- `backend/tests/test_lgim.py`:
+  - points the store at a temp dir, since dry-run inserts are now stored;
+  - compares the issuer ticker upper-cased. Four `issuers.csv` rows carry lower-case tickers,
+    which the minter upper-cases. This was S2-latent, surfaced now because the minter is seeded.
+- `.gitignore`, `.dockerignore`, `.graphifyignore`: add `lgim_deals.json` and `.lgim_deals.*.tmp`
+  beside `history.json`.
+- `master/spec.md`: §22.8 becomes *Decided*, with an *"S3 build"* block.
+
+**Decisions.** All are recorded in spec §22.8:
+
+- The dry-run proposal is accepted as built: dry-run deals are stored, their updates are forced
+  to dry run, and a dry-run update of a live deal is a preview only.
+- Writes are atomic and fsynced.
+- A corrupt store raises and is never overwritten.
+- The store is written per tranche after each ACK, and an insert whose first store write fails
+  never splits into two records.
+- A `mixed` flag is set, and a mixed deal's warning is judged per tranche.
+- Only the newest 200 dry-run deals are kept; live deals are never pruned.
+- A live run needs `env_name`.
+- A live insert avoids issuers and tickers that already have live deals in the environment.
+
+**Deviations from the slice plan**
+
+- **Extra behaviours, all from review:** the `mixed` flag, the dry-run cap, issuer/ticker
+  avoidance, and the `env_name` requirement.
+- **Status table shape:** one table carrying position, stage and both normalised statuses, rather
+  than a bare sequence. S4 can then serve the stage too, for comparing against the lookup.
+
+**Verification**
+
+- `tests/test_lgim_update.py` passes. It checks:
+  - the warning rule over all **169** pairs, against a hand-written 13 × 13 table;
+  - a store round trip, with no stray temp file;
+  - a corrupt store raises and is not overwritten;
+  - a 7-step update chain on a dry-run deal. The chain covers forward, skip, same (warns),
+    backward (warns) and the shared-position pairs. Live is requested each time and forced to dry
+    run. The test checks that only `TRANCHE_STATUS` changes, and that keys and issuer fields stay
+    fixed across the chain;
+  - environment isolation, plus refusals for an unknown id, a bad status, no id or a
+    cross-environment update, with the store untouched;
+  - the live path against a **stub network**:
+    - a NACKed tranche is not stored;
+    - a dry-run preview of a live deal touches neither the network nor the store;
+    - a partial update marks the deal `mixed`, a backward move from the advanced tranche warns,
+      and the finishing re-send doesn't;
+    - a live run without `env_name` is refused before any network call;
+  - store failure modes: a failed first create, a corrupt store on dry vs live runs, and the
+    dry-run cap.
+- The real `backend/lgim_deals.json` is never written by the tests.
+- `test_lgim.py` passes again.
+- Other backend tests: `test_abs_slice2` still crashes (`KeyError: 'ASSET_TYPE'`, also on clean
+  HEAD). `test_munis` passed on this run but is intermittent. The rest pass.
+- `python -c "import main"` is OK. No JSX changed.
+
+**Code review**
+
+- **Round 1** (`high`) fixed:
+  - **important:** `env_name` is injected only for Bonds, so LGIM deals would all store under `""`
+    and the cross-environment guard could never fire. The engine now refuses a live run without
+    it; the router side is S4's;
+  - **important:** a failed first store write let later tranches create a second deal;
+  - **important:** a partial update made the deal claim the target status;
+  - a corrupt store blocked dry runs;
+  - the store grew without bound;
+  - temp files were not ignored;
+  - test temp dirs were left behind.
+- **Round 2** (`high`) fixed:
+  - **important:** on a mixed deal, a backward move for the advanced tranche went unwarned
+    (warnings are now per tranche);
+  - deal status overstated after a partial update (the `mixed` flag);
+  - a corrupt-store dry run still tried to store and logged red errors;
+  - update didn't report unstored tranches;
+  - an all-issuers-taken pool silently reused an issuer;
+  - no `fsync` before the rename;
+  - the `env_name` check fired before a dry-run deal's forced dry run.
+- **Not fixed:** nothing. Every round-2 finding was fixed, then step 4 was re-run. Per protocol,
+  review stopped after round 2.
+
+**Open items**
+
+- **S4 (must):** `routers/_shared.py` must inject `params["env_name"] = envs["active"]` for
+  `lgim`, overwriting any client value (`setdefault` lets a client pick its own). Until then every
+  live LGIM run is refused with a clear message, which is safe. S4 also serves `STATUS_TABLE` and
+  `list_deals(env)` to the frontend.
+- **S4/S5:** `credentials.lgim` still exists nowhere (S2 open item).
+- **S7:** an update re-sends the stored payload with only the status changed. S7 decides which
+  fields vary by status.
+- **Pre-existing, unchanged:** `test_abs_slice2` (`ASSET_TYPE`) and flaky `test_munis`.
+
 ## LGIM build — slices S1–S7 (planned 2026-12-16)
 
 The LGIM tab (spec §22) is built in **seven slices, one fresh chat per slice**. The user opens a
@@ -3641,7 +3750,7 @@ code — never in chat history.
 |---|---|---|---|---|
 | S1 | Reference data | — | Done | 2026-12-16 |
 | S2 | Insert engine (dry run) | S1 | Done | 2026-12-16 |
-| S3 | Deal store + update engine (dry run) | S2 | Not started | |
+| S3 | Deal store + update engine (dry run) | S2 | Done | 2026-12-16 |
 | S4 | Lookup client + backend wiring | S3 | Not started | |
 | S5 | Frontend tab | S4 | Not started | |
 | S6 | Live verification + close-out | S5, **user**: LGIM host + `TRPUser` password in Settings | Not started | |

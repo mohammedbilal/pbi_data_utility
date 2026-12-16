@@ -5287,7 +5287,7 @@ AMT_OUTSTANDING; BICS_LEVEL_1_SECTOR_NAME / _CODE; BICS_LEVEL_2_INDUSTRY_GROUP_N
 
 </details>
 
-### 22.8 Deal store — **Proposed**
+### 22.8 Deal store — **Decided** (built in S3, 2026-12-16; the lookup bullet is S4's)
 
 - **A local store is required.** Updates resend the **full tranche** (Q10), and 34 of the 63
   generated fields never come back from the lookup (§22.4.2). Without a copy of what was sent,
@@ -5302,6 +5302,60 @@ AMT_OUTSTANDING; BICS_LEVEL_1_SECTOR_NAME / _CODE; BICS_LEVEL_2_INDUSTRY_GROUP_N
   to the stored status. If they disagree, the warning (R5) uses the later of the two.
 - `EXPECTED_PRICING_DATE` is set once at insert and stored, so every update re-sends the same value
   (S7).
+
+**Decided — S3 build (2026-12-16).** The code is `backend/lgim_store.py` and
+`lgim_engine.py` (`action: "update"`). The check is `tests/test_lgim_update.py`.
+
+- **Record shape.** Each deal holds:
+  - `id` (8 hex), `env`, `dry_run`, `issuer`, `ticker`, `created`, `updated`;
+  - `status`, the last-sent status;
+  - `mixed`, true when the tranches' statuses disagree;
+  - `status_history`, one entry per run: `{status, action, run_id, dry_run, ts}`;
+  - `tranches[]`, each `{key, status, sent, payload}`, where `key` is the `ISSUANCE_DATA_KEY`
+    and `payload` is the last full payload sent.
+- **Writes are atomic.** The file is written to a temp file in the same folder, `fsync`ed, then
+  `os.replace`d. Leftover `.lgim_deals.*.tmp` files are ignored in all three ignore files.
+- **A corrupt or mis-shaped store raises; it is never read as empty.** Unlike history, this store
+  can't afford to lose a deal, and reading garbage as `{}` would let the next write wipe every
+  deal. A live run then fails before it authenticates. A dry-run insert warns and carries on
+  without storing.
+- **Written per tranche, after its ACK.** A live insert creates the deal with the first ACKed
+  tranche and adds each later ACK. A NACKed tranche is never stored. If creating the deal fails,
+  no later tranche of that run is stored either, because a second create would split one
+  platform deal into two records. Either way the run ends by listing every sent-but-unstored
+  `ISSUANCE_DATA_KEY` as an error.
+- **Dry runs (the S3 proposal, accepted as built):**
+  - a dry-run insert is stored with `dry_run: true`;
+  - an update of a dry-run deal is **forced to dry run** and still updates the store, so the whole
+    update path works offline;
+  - a dry-run update of a live deal is a **preview only**: it dumps the payloads and leaves the
+    store untouched.
+
+  Only the newest **200 dry-run deals** are kept. Live deals are never pruned, because dropping
+  one would make a deal on the platform impossible to update.
+- **Update.** `store_id` and `target_status` (any case) apply one status to **every tranche**. Each
+  tranche's stored payload is re-sent with only `TRANCHE_STATUS` changed (until S7), so
+  `ISSUANCE_DATA_KEY` and every other value are byte-identical. The store is updated per tranche
+  after its ACK.
+- **Refused before anything is sent:**
+  - an unknown `store_id`;
+  - a target outside the 13;
+  - a deal whose `env` is not the run's `env_name` (deals from another environment are never
+    offered or updated);
+  - a live run with no `env_name`. The router must inject it; today `_shared.py` does that for
+    Bonds only, which is S4's.
+- **The status table lives in one place:** `lgim_engine.STATUS_TABLE` (status, position, stage,
+  normalised deal and book status), with `transition_warning(current, target)`. S4 serves both
+  to the frontend.
+- **The warning is logged as `warn` and never blocks.** When the tranches disagree (a NACK or
+  Stop part-way through), the move is judged per tranche:
+  - it is *backward* if any tranche would go back, judged from the most advanced tranche;
+  - it is never a *re-send*, since some tranche is not yet there.
+
+  So re-sending the target to finish a partial update does not warn.
+- **A new live insert avoids issuers and tickers** that already have a **live** deal in the same
+  environment. That keeps the issuer-name lookup (§22.4) unambiguous. It warns if every issuer is
+  taken. Dry-run deals reserve nothing.
 
 ### 22.9 UI — `LGIM` tab — **Proposed**
 
