@@ -3510,6 +3510,121 @@ populates every field.
 - The name hints and the country-marker list are heuristics. Rows they miss fall back to a draw
   within the industry's L1, or stay in the pool.
 
+## Changes — 2026-12-16 (S2) — LGIM build slice S2: insert engine (dry run)
+
+*New engine and its test. No router, UI or config change. `bonds_engine.py` is untouched
+(`git diff` is empty).*
+
+**Files**
+
+- New: `backend/engines/lgim_engine.py`.
+  - `run_lgim(params, env, stop_event, log_queue)`, `action: "insert"`: one deal of N tranches at
+    a chosen source status. Each tranche is dumped in a dry run, or POSTed one per request live.
+  - `build_insert(...)` is the pure builder that S3's update path will reuse.
+  - `LgimRef` reads `reference/lgim/`.
+  - `_post` returns `None` on ACK, otherwise the failure lines.
+- New: `backend/tests/test_lgim.py`.
+- `master/spec.md`: §22.5.5 gains *"Decided — S2 build"*.
+
+**Decisions.** The full list is in spec §22.5.5 *"Decided — S2 build"*. In short:
+
+- Bonds is reused by calling `_build_tranche` directly with LGIM's picks, then overlaying the 64
+  keys.
+- Currency is one per deal, `USD`/`GBP`/`EUR` only.
+- Everything is sent as a string.
+- One spread ladder drives the talk fields, `CURRENT_LEVEL`, `COUPON`, `SECURITY_DES` and
+  `BENCHMARK_FOR_PRICING`.
+- Prelim sends its pricing keys empty.
+- Tranche ratings notch off the issuer's by seniority.
+- A floater's coupon frequency is its reset frequency.
+- `FIRST_CALL_DATE` is empty on a bullet.
+- `DAY_COUNT` follows coupon type and currency.
+- Dates are UTC midnight.
+- `ERISA` is stable per issuer.
+- `reference/lgim/` is required.
+
+**Deviations from the slice plan**
+
+- **`registration_type` param added**, so every registration shape can be pinned. Blank draws,
+  as the plan implies.
+- **Prelim fields:** six fields are present but empty. "Every field populated" yields to §5.2.1,
+  "Prelim carries no pricing".
+- **`FIRST_CALL_DATE` is empty** on non-callable tranches.
+- **NACK detection** goes further than Bonds, which counts any 2xx as success.
+
+**Verification**
+
+- `tests/test_lgim.py` passes: 184 tranche payloads, 22 shapes × 4 repeats.
+  - The shapes are 1/2/3 tranches × `144A`/`Reg S`/`144A/Reg S` × Fixed/Float, with statuses
+    cycled through all 13. Mixed, Prelim+GBP, all-drawn+EUR and a single tranche are added.
+  - The run uses an empty env, so it needs no host and no credentials.
+  - It asserts:
+    - every key, with the floater pair present iff Float;
+    - no `DER_*` / `ISSUANCE_SECURITY_ID` / `ISSUANCE_KEY` / `DEAL_ID` / ICB / `CURRENT_TBOOK_SIZE`;
+    - string values, booleans, UTC-midnight dates, and `EXPECTED_PRICING_DATE` = today;
+    - the `DAY_COUNT` convention, `CALC_TYP` pairs, `REFIX_FREQ` codes, and `RESET_IDX` by currency;
+    - the registration truth table, and flat ids = the 144A leg;
+    - the FIGI regex and check digit, `ISSUANCE_DATA_KEY` = `BBG:<FIGI>-F`, and piece ≥ increment;
+    - issuer fields equal to the `issuers.csv` row and identical across the deal;
+    - statuses ∈ the 13, the §22.11 lengths, a tightening talk ladder, `SECURITY_DES` vs maturity,
+      and the 1/8 coupon grid;
+    - Prelim's empty pricing.
+  - It also checks:
+    - bad params warn and draw;
+    - a fatal error still ends summary → sentinel;
+    - `_post` treats a 200 `EVENT_NACK` as a failure with every `ERROR` line (stub session, no
+      network).
+- A mutation run (vowel FIGIs, crossed piece/increment) produced failures of the expected
+  kinds.
+- The CLAUDE.md dry-run smoke test was run by hand (`queue.Queue` + `threading.Event`,
+  `dry_run: True`, `env = {}`): 3 tranches of 88 keys each.
+- Other backend tests: unchanged from S1.
+  - `test_abs_slice2` crashes (`KeyError: 'ASSET_TYPE'`).
+  - `test_munis` is intermittent.
+  - Both fail on clean HEAD too. The rest pass.
+- `python -c "import main"` is OK. No JSX changed.
+
+**Code review**
+
+- **Round 1** (`high`) fixed:
+  - **important:** a 2xx `EVENT_NACK` was counted as success; NACK detection now matches
+    `csv_engine` / `loans_engine` and logs every `ERROR`;
+  - **important:** Prelim was fully priced, against §5.2.1;
+  - a pinned non-convention currency contradicted itself (now limited to USD/GBP/EUR);
+  - a blank `sleep_ms` was fatal;
+  - a fatal error sent no summary;
+  - there was no stop check before auth;
+  - the test's date check could fail at UTC midnight;
+  - an `IndexError` could abort the test.
+- **Round 2** (`high`) fixed:
+  - **important:** `FIRST_CALL_DATE` was absent on bullets (now empty);
+  - `DAY_COUNT` was still Bonds' random draw (now by convention);
+  - `sleep_ms: 0` / `tranches: 0` were swallowed by `or`;
+  - an issuer rating off the ladder was a fatal `KeyError` mid-run (now validated at load);
+  - a non-list `ERROR` was iterated per character;
+  - the missing-credential message pointed at a Settings field that doesn't exist yet.
+- **Declined in round 2:**
+  - *Prelim still has `BENCHMARK_FOR_PRICING`*: the govt bond a deal prices off is named before
+    pricing, and it is drawn independently of the coupon.
+  - *`Quarterly`/`Monthly` `COUPON_FREQUENCY` is outside Bonds' vocabulary*: FRNs reset and pay
+    on the same cycle. Whether those values are legal can't be settled offline, so it is an S6
+    item.
+- Per protocol, review stopped after round 2.
+
+**Open items**
+
+- **S4/S5:** no `credentials.lgim` exists yet in `config_manager` defaults,
+  `environments.example.json` or `SettingsTab.jsx`. The live path needs it (§22.10). S2's error
+  message says to add it to `environments.json` by hand until then.
+- **S6:**
+  - Confirm `COUPON_FREQUENCY` `Quarterly`/`Monthly` are legal on the Bonds handler.
+  - Confirm empty strings are accepted for Prelim's pricing keys and a bullet's
+    `FIRST_CALL_DATE`.
+  - Confirm the all-strings choice: the first NACK names any field that must be a number.
+- **S3:** the ticker minter is fresh per run, so a re-drawn issuer gets its own ticker again.
+  Ticker uniqueness across stored deals belongs with the deal store.
+- **Pre-existing, unchanged:** `test_abs_slice2` (`ASSET_TYPE`) and flaky `test_munis`.
+
 ## LGIM build — slices S1–S7 (planned 2026-12-16)
 
 The LGIM tab (spec §22) is built in **seven slices, one fresh chat per slice**. The user opens a
@@ -3525,7 +3640,7 @@ code — never in chat history.
 | Slice | What | Needs | Status | Date |
 |---|---|---|---|---|
 | S1 | Reference data | — | Done | 2026-12-16 |
-| S2 | Insert engine (dry run) | S1 | Not started | |
+| S2 | Insert engine (dry run) | S1 | Done | 2026-12-16 |
 | S3 | Deal store + update engine (dry run) | S2 | Not started | |
 | S4 | Lookup client + backend wiring | S3 | Not started | |
 | S5 | Frontend tab | S4 | Not started | |

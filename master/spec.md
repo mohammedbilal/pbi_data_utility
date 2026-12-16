@@ -4977,6 +4977,102 @@ so that nobody adds them later by mistake.
 - `CALC_TYP`, `RESET_IDX` and `REFIX_FREQ` follow `COUPON_TYPE`: a floater has a reset index and a
   reset frequency; a fixed tranche has neither.
 
+**Decided — S2 build (2026-12-16).** These are the insert engine's value rules, and the build
+recorded them. The code is `backend/engines/lgim_engine.py`, the check is `tests/test_lgim.py`. The
+two consistency rules just above are now implemented as stated.
+
+- **Reuse.** `bonds_engine._build_tranche` builds the Bonds half. LGIM imports it and never edits
+  it. LGIM passes its own deal-level picks: the issuer row, `(COUNTRY ×4, currency)` as the
+  country tuple (so a Reg S ISIN carries `US`/`GB`), the issuer's `ISSUER_RATING` and a
+  UTC-midnight settle. It then overlays the 64 keys. `_build_single` / `_build_multi` are not used,
+  because they pick their own issuer and country. Tenors and the coupon-type plan copy theirs:
+  3/5/7/10 for one tranche, the 16-tenor pool otherwise, and `Mixed` is the short-end Float twin.
+- **Overlaid Bonds keys.** Each is derived so the tranche is consistent:
+  - `TRANCHE_STATUS`: the source status.
+  - `ISSUER_RATING`: the issuer row's.
+  - `ISSUER_SECTOR`: the BICS L1 name.
+  - `EMERGING_MKT_IND`: `FALSE`.
+  - `BOND_CLASS`: from the tranche rating.
+  - `DAY_COUNT`: by coupon type and currency. USD/EUR floaters are `ACT/360`, GBP floaters
+    `Actual/Actual` (SONIA is ACT/365F, which Bonds' three values can't express), USD fixed
+    `30/360`, EUR/GBP fixed `Actual/Actual`.
+  - `MINIMUM_PIECE` / `_INCREMENT`: one pair, piece ≥ increment.
+  - `IPTS` / `CURRENT_LEVEL`: from the spread ladder below.
+  - `SEC_*_FIGI`: redrawn to the pattern.
+  - `ISSUANCE_DATA_KEY`: `BBG:<flat FIGI>-F`.
+  - On floaters, `COUPON_FREQUENCY` and `FIRST_COUPON_DATE`: below.
+- **Currency** is one per deal, either pinned or drawn, and is **`USD`, `GBP` or `EUR` only**. Those
+  are the three with a convention (talk benchmark `T`/`G`/`MS`, govt `T`/`UKT`/`DBR`, base rate,
+  reset index `SOFRRATE`/`SONIO/N`/`ESTRON`), and all of `reference/bonds/currencies.csv`. Any
+  other pinned value warns and draws. (Bonds draws a currency per tranche.)
+- **Every LGIM value is a string**, as in the Bonds payload. That includes the numeric-looking
+  fields §22.11 flags. The first live NACK will tell S6 if any field needs a number.
+- **Prices tell one story.** There is one spread ladder per tranche:
+  - `final` = 60 + 12 × rating notch + 3 × tenor ± 10, rounded to 5bp. `REVISED` = final + 5,
+    `GUIDANCE` = final + 10/15, `IPT` = guidance + 20/25/30.
+  - Fields print as `IPTS` `"<bm>+<ipt> area"`, `GUIDANCE` `"(+/-5)"`, `REVISED_GUIDANCE`
+    `"(+/-2)"`, and `FINAL_GUIDANCE` = `CURRENT_LEVEL` `"<bm>+<final>"`.
+  - The benchmark `<bm>` is the currency's talk benchmark; on a floater it is Bonds' float
+    benchmark (`SOFR`).
+  - `COUPON` = base rate + final spread. Fixed coupons are rounded to the 1/8 grid. Floaters
+    carry the current coupon to 3 dp.
+  - `SECURITY_DES` = `"<ticker> <coupon as eighths> <MM/DD/YY>"`, or `"<ticker> Float <MM/DD/YY>"`,
+    using the payload's own maturity.
+  - `BENCHMARK_FOR_PRICING` = a govt bond near the maturity (`"T 4 1/4 11/15/34"`), or the reset
+    index on a floater.
+  - `IPTS` therefore leaves Bonds' yield-range form (`3.25%-3.50%`), matching the workbook sample.
+- **Prelim carries no pricing** (§5.2.1). `IPTS`, `GUIDANCE`, `REVISED_GUIDANCE`,
+  `FINAL_GUIDANCE`, `CURRENT_LEVEL` and `COUPON` are sent as **empty strings**, so the keys stay
+  and the shape is unchanged. `SECURITY_DES` prints `0` for the coupon. Everything else is as
+  Fixed, including the `CALC_TYP` pair (S1) and `BENCHMARK_FOR_PRICING`, since the govt bond a
+  deal prices off is named before pricing.
+- **Ratings.** The tranche rating is the issuer's, notched by `BOND_SENIORITY` (`Secured` −1,
+  senior 0, `Senior Non-Preferred` +1, `Junior Subordinated` +3) and clamped to `ratings.csv`. It
+  sets `RTG_MOODY` / `RTG_SP` / `RTG_FITCH` together, and `BOND_CLASS` (investment grade down to
+  `Baa3`). `RTG_MDY_ISSUER` stays the issuer's.
+- **Floaters.** `REFIX_FREQ` is drawn from `refix_freq.csv`. **The coupon frequency is the reset
+  frequency**: `4` → `Quarterly`, `12` → `Monthly`, `2` → `Semi-Annual`, `1` → `Annual`.
+  `FIRST_COUPON_DATE` = settle + 365 // `REFIX_FREQ` days. **Open for S6:** `Quarterly` and
+  `Monthly` are outside the two values Bonds sends, and an ACK would not prove them legal
+  (CLAUDE.md). If S6 finds them wrong, keep `REFIX_FREQ` and send a Bonds-vocabulary frequency.
+- **Call.** `CALL_INDICATOR` is `TRUE` on 70% of tranches. `FIRST_CALL_DATE` is a par call 1/3/6
+  months before maturity (tenor ≤ 3 / ≤ 10 / longer). On a bullet it is sent **empty**, so all 64
+  keys are always present. Only the floater pair (`RESET_IDX`, `REFIX_FREQ`) is ever absent.
+- **Dates are UTC midnight**: the settle, and so maturity, first coupon, first call and
+  `EXPECTED_PRICING_DATE` (the insert date, T3).
+- **Small derived values:**
+  - `AMT_OUTSTANDING` = `TOTAL_ISSUED_AMOUNT`.
+  - `CAPITAL_CONTINGENT_SECURITY` is `TRUE` only for a bank (BICS L2 `1410`) issuing
+    `Junior Subordinated`.
+  - `INFLATION_LINKED_INDICATOR` is `FALSE`.
+  - `REG_RIGHTS` is `TRUE` on 20% of tranches.
+  - `ERISA` is stable per issuer: a hash of the name, 80% `TRUE`. Bloomberg treats it as an issuer
+    property, and `issuers.csv` doesn't carry it.
+- **Params:**
+  - `action` takes `insert` only.
+  - `tranches` is 1–30, default 1.
+  - `status`: one of the 13, any case; blank draws.
+  - `currency`: `USD`/`GBP`/`EUR`; blank draws.
+  - `coupon_type`: `Fixed`/`Float`/`Prelim`/`Mixed`; blank draws one per deal.
+  - `registration_type` is **added** (beyond the S2 plan). Blank draws one per deal; pinning lets
+    the test run every registration shape, the way Munis' `roadshow` does.
+  - `dry_run`.
+  - `ref_dir` falls back to `{BACKEND_DIR}/reference/lgim` when absent, because a pre-S1
+    `environments.json` has no `reference_dirs.lgim`.
+  - `bonds_ref_dir` defaults to `{BACKEND_DIR}/reference/bonds`.
+  - `sleep_ms` defaults to 100.
+  - Unrecognised values warn and draw, as in Bonds.
+- **`reference/lgim/` is required**, unlike the other tools' optional files. A fallback would
+  have to invent BICS / Classification / NACE chains. A missing file, or an issuer rating
+  not on `ratings.csv`, fails the run with a message naming it.
+- **Live path** (first run in S6):
+  - Credential set `credentials.lgim`, the `/sm/event-login-auth` body as in Bonds, and Bonds'
+    POST headers verbatim.
+  - URLs are built only when not a dry run.
+  - **A 2xx carrying `EVENT_NACK` or a non-empty `ERROR` counts as a failure**, and every `ERROR`
+    entry is logged. That goes further than Bonds, which counts any 2xx as success.
+  - A fatal error still emits a summary before the sentinel.
+
 ### 22.6 Issuers and reference data
 
 **Decided (Q11, R8, S9):** one issuer and ticker per deal. The pool is **as large as possible**,
