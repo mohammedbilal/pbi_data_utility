@@ -93,7 +93,7 @@ class _Net:
 
     def get(self, url, headers=None, **kw):
         self.gets.append((url, headers))
-        return _Resp(200, self.reply)
+        return _Resp(200, self.reply(url) if callable(self.reply) else self.reply)
 
     def Session(self):                                        # noqa: N802 — mirrors requests
         class _S:
@@ -340,7 +340,16 @@ def test_routes() -> None:
     real_engine, real_lookup = lgim_engine.requests, lgim_lookup.requests
     lgim_engine.requests = lgim_lookup.requests = net
     try:
+        # The insert reads T1's DEAL_ID by issuer name after its ACK (§22.18): the platform
+        # lists what the store holds by then — T1, under DID0.
+        def listed(_url):
+            d = lgim_store.get_deal(lgim_store.list_deals(live_only=True)[0]["id"])
+            return reply_for([[(det(t)["FIGI"], det(t)["TRANCHE_CURRENCY"],
+                                det(t)["PRELIMINARY_SECURITY_TENOR"], "Announced", "Book Open")
+                               for t in d["tranches"]]])
+        net.reply = listed
         _run(client, {"action": "insert", "tranches": 2, "status": "IPT", "sleep_ms": 0})
+        check(len(net.gets) == 1, f"live insert: {len(net.gets)} DEAL_ID lookups, expected 1")
         live = [d for d in client.get("/api/lgim/deals").json()["deals"] if not d["dry_run"]]
         check(len(live) == 1, f"live insert via the route: {len(live)} live deals")
         if not live:

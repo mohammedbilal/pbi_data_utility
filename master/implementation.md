@@ -4114,6 +4114,295 @@ no fixes were made. Declined: none.
 - **Pre-existing, unchanged:** `test_abs_slice2` (`ASSET_TYPE`) fails on HEAD; `test_munis` is
   flaky (1 of 3 runs passed).
 
+## Changes — 2026-12-17 (S7) — LGIM build slice S7: per-stage data (the §22.7 matrix)
+
+R10 was run outside the app, and its answer is `master/deep-research-report.md`. In the S7 chat the
+user reviewed it against the S1–S6 decisions and approved the matrix with four departures from the
+report. They then answered the open questions: **1a** a record depends only on its status,
+**2** a re-sent status re-sends the same values, **3** `AMT_OUTSTANDING` from `GUIDANCE`,
+**4** Bonds-half fields at every status, **5** *"Don't add prelim coupon type, our app rejects
+those"*. Spec §22.7 now holds the decided matrix (§22.7.1–§22.7.5).
+
+**Design.** The insert still builds the complete tranche, and the store keeps it. A new pure
+function, `stage_payload(complete)`, produces what is sent at the status the tranche carries. Every
+send goes through it, inside `_Sender`: it posts or dumps the staged record and calls `on_ack`
+with the complete one. Consequences:
+
+- An update is "the stored complete tranche with the new status", staged. Issuer-level values
+  cannot move, because nothing but `TRANCHE_STATUS` changes in what is stored.
+- Decisions 1a and 2 hold by construction, since there are no draws in staging.
+- Deals stored before S7 already hold complete payloads, so there is no store migration.
+- `TALK` / `REVISED TALK` levels are IPT + 20 / + 10 bp. They are fixed offsets, so they are
+  derived from the stored `IPTS` and the store needs no new field.
+
+**Files touched**
+
+- `backend/engines/lgim_engine.py`:
+  - `FIRST_POSITION` (the matrix, one constant), `STAGED_NUMERIC`, `TALK_OVER_IPT`, and
+    `stage_payload`.
+  - `_Sender` posts the stage view.
+  - `_update` warns on a stored Prelim tranche.
+  - `COUPON_TYPES` loses `Prelim`, and the Prelim branch of `_lgim_fields` is gone.
+  - `LgimRef` no longer requires Prelim calc rows.
+- `backend/tests/test_lgim.py`:
+  - The matrix is written out **by hand** (`FIRST_STATUS`, `LEVEL_FROM`, `TALK_WIDE`).
+  - Each insert is checked twice: the complete tranche against §22.5/§22.6 (`assert_tranche`),
+    and the sent record against the matrix (`assert_stage`, plus `assert_format` for both).
+  - 26 new shapes: every status × Fixed/Float, for 48 shapes in all. The Prelim shape became
+    Mixed/GBP/MANDATE. `Prelim` is now one of the bad params that must warn.
+- `backend/tests/test_lgim_update.py` — `only_status_changed` is **replaced** by
+  `update_sent` + `stored_is`: the sent record is the stage view of the stored tranche, and the
+  stored tranche moves only its status. New checks:
+  - a forward move only fills fields in and only tightens `CURRENT_LEVEL`;
+  - a re-sent position carries identical values;
+  - the skip `IPT → FINAL GUIDANCE` carries both guidance strings;
+  - `PRICED` carries everything;
+  - a pre-S7 Prelim deal warns.
+- `frontend/src/tabs/LgimTab.jsx` — `COUPON_TYPES` without Prelim. A saved Prelim, from
+  localStorage or a history re-run, falls back to random.
+- `master/spec.md`:
+  - §22.7 is rewritten as **Decided**.
+  - These places now say Prelim is removed: §22 status, §22.5.3 formats, §22.5.5 (Prelim
+    bullet, null rule, `AMT_OUTSTANDING`, params), and §22.6 `CALC_TYP`.
+  - The §22.8 Update bullet, R10, the round-4 "still to do", and §22.16 gating are updated.
+- `CLAUDE.md` — the LGIM bullet's "until S7" sentence.
+
+**Deviations from the report** (user-approved, spec §22.7.3):
+
+- BICS L3/L4, `EXPECTED_PRICING_DATE`, `CURRENT_TBOOK_SIZE` and `CLASSIFICATION_*` keep the
+  earlier decisions.
+- Identifiers, maturity, first call date and benchmark are sent from `MANDATE`.
+- Ratings are sent in their final form from `IPT`.
+- `AMT_OUTSTANDING` is sent from `GUIDANCE`.
+- Skipped stages are filled in.
+
+**Verification**
+
+- `test_lgim`: 292 tranche payloads across 48 shapes × 4 repeats, all pass. `test_lgim_update`
+  passes.
+- `test_lgim_lookup` and `test_lgim_reference` pass. `email_ingest` 148/0, `label_form` 125/0,
+  `upload_flow` 106/0, `abs_slice1` and `test_munis` pass (`test_munis` failed once in the first
+  full run and passed in 3 of 3 re-runs).
+- `import main` OK. `npm run build` OK.
+- **Mutation check:** with `COUPON` moved to position 9, `test_lgim` failed 20 checks (`COUPON
+  should be sent at FINAL TERMS`). The original was then restored.
+
+**Code review**
+
+- **Round 1** (`high`; the engine, both tests and `LgimTab.jsx`) found 1 issue. A deal stored as
+  Prelim before S7 would be updated with `COUPON_TYPE: Prelim` and no warning. Fixed: `_update`
+  warns and names the tranches, and never blocks (R5). Test added.
+- **Round 2:** no important findings.
+- Declined: none.
+
+**Open items**
+
+- **Live re-check not run** (§22.7.5). No staged shape has been posted live: `COUPON: null` /
+  `AMT_OUTSTANDING: null` on Fixed and Float, `""` ratings and `EXCH_NAMES`, a `0`-coupon
+  `SECURITY_DES`. Run S6 steps 1–4: an insert at `MANDATE`, updates through to `PRICED`, then the
+  lookup.
+- `reference/lgim/calc_types.csv` still has Prelim rows. They are unused and harmless; the
+  reference data was not regenerated.
+- **Carried:** floaters, `Reg S` alone, EUR/GBP not yet posted live (S6). Pre-existing
+  `test_abs_slice2` (`ASSET_TYPE`).
+
+## Changes — 2026-12-17 (S7, cont.) — LGIM posts to `EVENT_CREATE_NEW_ISSUANCE_DATA`
+
+**Finding.** After a live insert to FINAL SPREAD, the user saw no data in the LGIM-only fields.
+The deal store, which is written only after an ACK, held every value. The cause was the endpoint.
+S2–S7 posted to the Bonds feed handler (`/gwf//event_new_issuance_data`), which ACKs and drops
+fields it has no column for. The dev named the right event and shared its data class, and a
+hand-built post returned a NACK that listed the whole contract. Spec **§22.18**.
+
+**Files touched**
+
+- `backend/engines/lgim_engine.py`:
+  - `WIRE_FIELDS` allow-list, `_wire_value` and `to_wire`.
+  - `_Sender` posts `to_wire(stage_payload(t))` to `WIRE_PATH`, with the doubled slash kept: no
+    `_normalize_url`, the same as Loans / ABS.
+  - The docstring and `_update` comment no longer claim `ISSUANCE_DATA_KEY` updates in place.
+- `backend/tests/test_lgim.py`:
+  - The NACK's findings are written out by hand (`WIRE_REJECTED`, `WIRE_STRING_FLAGS`,
+    `WIRE_INT_DATES`, `WIRE_NUMBERS`, `WIRE_BOOLS`, `WIRE_RENAMED`) and checked in `assert_wire`.
+  - The matrix is now judged on the internal staged view, and the wire must equal `to_wire` of it.
+  - The stored deal is found as the newest store entry, since the wire carries no key.
+- `backend/tests/test_lgim_update.py`:
+  - Expectations go through `to_wire`, and `empties` reads both rating names.
+  - The issuer baseline comes from the store.
+  - The live path matches tranches by tenor and asserts the posted URL.
+- `master/spec.md` — new §22.18; §22.17 is marked superseded.
+- `CLAUDE.md` — LGIM bullet.
+
+**Verification**
+
+- `test_lgim`: 292 wire records pass `assert_wire` with every NACK finding.
+- `test_lgim_update` and `test_lgim_lookup` pass. A separate scan of 351 records found no rejected
+  key and no wrong type.
+- **Mutation check:** `ERISA` sent as `_BOOL` failed `test_lgim` on all 292 records. The original
+  was then restored.
+- Full suite as before: only the pre-existing `test_abs_slice2` (`ASSET_TYPE`) and the flaky
+  `test_munis` fail. `import main` OK. `npm run build` OK.
+
+**Code review**
+
+- **Round 1** (`high`, engine + both tests) found 3 issues: update identity, tranche grouping and
+  lookup matching are lost with the key and FIGIs. All three depend on the dev's answers, so they
+  are **recorded as §22.18 open items 1, 2 and 4, not fixed by guessing**.
+- The stale comments it pointed at were fixed. That fix was comment-only, so there was no
+  round 2.
+
+**Open items:** §22.18 items 1–4. The schema has not yet ACKed a record from the utility. A wrong
+rename (`TENOR`, `TRANCHE_REG_TYPE`, `FIRST_COUPON_DT`, `TRANCHE_*`, `ISSUER_*`) would NACK by name.
+
+## Changes — 2026-12-17 (S7, cont. 2) — LGIM: the dev's payload contract for `EVENT_CREATE_NEW_ISSUANCE_DATA`
+
+**Trigger.** The dev supplied a full insert payload, an update payload (`ISSUANCE_KEY` +
+`DEAL_ID`), and the rules that NACK. Together they answer §22.18 open items 1 (update identity)
+and 3 (the `SECURITIES` shape). Spec **§22.18.1**.
+
+**Files touched**
+
+- `backend/engines/lgim_engine.py`:
+  - `WIRE_STATUS` maps the 13 source statuses onto the platform's 8. `to_wire` sends that;
+    `BOOK_STATUS` is not sent.
+  - `wire_securities` builds `SECURITIES` from the `SEC_*` bundle. On an update it carries the
+    platform's `ISSUANCE_SECURITY_ID` for each FIGI.
+  - `TRANCHE_REG_TYPE` was dropped from `WIRE_FIELDS`.
+  - About 45 sample fields were added to `_lgim_fields` / `WIRE_FIELDS`, all derived.
+  - New types: `_LIST` (`ESG_TYPE`) and `IS_ESG` as a string flag.
+  - New helpers: `_lei`, `_price`, `_business_days`.
+  - `stage_payload` stages the new fields and evolves `WILL_NOT_GROW`, `INVESTOR_STATUS` and
+    `TRANCHE_NAME`. It skips keys a pre-change stored tranche lacks.
+  - `_update`: a live run looks up `ISSUANCE_KEY` / `DEAL_ID` / security ids
+    (`_platform_identities`). It does not send a tranche it cannot match, and counts that tranche
+    as failed. It also logs when the platform status will not change.
+  - `_Sender.send(..., identities)`; a `SOURCE_REF: 12345` header, as Loans / ABS send.
+- `backend/engines/lgim_lookup.py`:
+  - `lookup(..., token=)` reuses the caller's session.
+  - Parsed and returned tranches carry `security_ids` (`FIGI → ISSUANCE_SECURITY_ID`).
+- `backend/tests/test_lgim.py`, written by hand from the dev's rules:
+  - the 8 wire statuses and the by-hand source → wire map;
+  - string flags vs booleans;
+  - `SECURITIES` legs, 12/9 lengths and the identifiers carried, with no
+    `ISSUANCE_SECURITY_ID` on insert;
+  - `ESG_TYPE` only with `IS_ESG`;
+  - no `AUTOCLOSED`;
+  - the roadshow / non-roadshow presence rule;
+  - every new value's derivation: LEI check digits, price vs coupon/yield, OID, `SPREAD`,
+    `TRANCHE_NAME` and the rest;
+  - the extended stage matrix.
+- `backend/tests/test_lgim_update.py`, new `_Platform` stub for the lookup:
+  - a live update sends each tranche's `ISSUANCE_KEY` / `DEAL_ID` and the platform's security
+    ids, with one login and one lookup;
+  - an insert and a dry-run update name no tranche;
+  - an unmatched tranche is not sent (1 ok / 1 failed, stored status unchanged);
+  - a failed lookup sends and stores nothing.
+- `master/spec.md` §22.18.1; `CLAUDE.md` LGIM bullet.
+
+**Decisions and deviations from the sample** (all in §22.18.1):
+
+- No `ISSUANCE_SECURITY_ID` on insert: the platform makes its own (`…ISLO1`).
+- `REGULATION_SUBCATEGORY` on the Reg S leg only.
+- `ICB_*` / `CURRENT_TBOOK_SIZE` stay unsent (R7, Q7). `GUARANTORS_*` / `LEV_LOANS_SPONSOR` /
+  `HEDGE_RATIO` are not invented.
+- Six vocabulary spellings are kept rather than mapped from a single example.
+
+**Verification**
+
+- `test_lgim`: 292 wire records / 48 shapes pass.
+- `test_lgim_update`, `test_lgim_lookup` and `test_lgim_reference` pass.
+- **Mutation checks**, each failing the suite as intended:
+  - wire status left unmapped;
+  - `IS_ESG` sent as a boolean;
+  - an 8-character CUSIP;
+  - `NIP` staged at IPT;
+  - `COUPON` never staged;
+  - update security ids dropped.
+- Full suite: only the pre-existing `test_abs_slice2` (`ASSET_TYPE`) fails, plus `test_munis`,
+  which still flakes (passes on re-run). `import main` OK. No JSX changed.
+
+**Code review**
+
+- **Round 1** (`high`, engine + lookup + both tests):
+  - *Fixed:* our own security id on update would match nothing. Ids now come from the lookup,
+    and none is sent on insert.
+  - *Partly addressed:* FINAL TERMS → LAUNCH sends the same wire status, so stage 6 is
+    unreachable. `BOOK_STATUS` is ignored by the dev's rule, so this cannot be fixed here. The
+    update now logs it, and it is open item 5.
+  - *Declined:* Mixed twins are unmatched without FIGIs. FIGIs are sent again, and FIGI matching
+    spans every deal. Recorded as item 4.
+- **Round 2**:
+  - *Fixed:* `SOURCE_REF` header.
+  - *Fixed:* the twin case. The error now reads "not matched (see the lookup line)" rather than
+    "not found". It remains item 4.
+  - Review stopped after round 2.
+
+**Open items:** §22.18 items 2, 4, 5, 6 and 7. Above all, nothing has been ACKed live with this
+payload yet.
+
+## Changes — 2026-12-17 (S7, cont. 3) — LGIM: insert tranches 2…N carry tranche 1's `DEAL_ID`
+
+**Trigger.** The user answered two §22.18 questions. Tranches 2…N of an insert carry tranche 1's
+`DEAL_ID`, read from the issuer-name lookup (§22.4). The book status is the app's job, derived
+from the tranche status. Spec §22.18.1 items 2 and 5 are closed.
+
+**Files touched**
+
+- `backend/engines/lgim_engine.py`:
+  - `_new_deal_id` runs the lookup by issuer, matches the first ACKed tranche by FIGI, and retries
+    over `DEAL_ID_LOOKUP_WAITS`.
+  - `_Sender.send` takes `identity_fn(i, t) -> (identity, skip)` in place of a list, so an insert
+    can resolve the id after its first ACK. It also records `first_acked`.
+  - `to_wire` sends only the identity keys it is given: `DEAL_ID` alone on an insert, both keys on
+    an update.
+  - A tranche that can't get the id is logged `NOT SENT` and counted as failed.
+- `backend/tests/test_lgim_update.py`:
+  - The `_Platform` stub answers by issuer name.
+  - The live insert asserts that T1 names no deal, T2/T3 carry `DEAL-LIVE-1` and no
+    `ISSUANCE_KEY`, and that there is one lookup.
+  - New case: a deal that is never listed gives 1 sent, 1 failed, 3 lookups.
+- `backend/tests/test_lgim_lookup.py`: `test_routes`' stub lists the stored deal, so the live
+  insert through the route gets its `DEAL_ID`. It failed without this, which was correct: T2 was
+  held back.
+- `master/spec.md` §22.18.1; `CLAUDE.md` LGIM bullet.
+
+**Verification**
+
+- `test_lgim` (292 records), `test_lgim_update`, `test_lgim_lookup` and `test_lgim_reference`
+  pass. `import main` OK.
+- **Mutation check:** an insert that sends no `DEAL_ID` fails `test_lgim_update`.
+- Full suite: only the pre-existing `test_abs_slice2` fails, plus the flaky `test_munis`, which
+  passes on re-run.
+
+**Open items:** §22.18 items 4, 6 and 7. The first live insert is the check that the platform
+groups the tranches under one deal.
+
+## Changes — 2026-12-17 (S7, cont. 4) — LGIM: value vocabularies
+
+**Trigger.** The user gave the rules for five of the six fields whose values the dev's sample
+spelled differently (§22.18.1):
+
+- `DAY_COUNT` and `COUPON_FREQUENCY` are free text. Day count uses the standard codes.
+- `BOND_SENIORITY` is a 25-value drop-down.
+- `ASSET_CLASS_TYPE` is `Corporate`.
+- `ISSUER_SECTOR` stays as it is.
+
+**Changes**
+
+- `backend/engines/lgim_engine.py`: `DAY_COUNT` now uses the standard codes. GBP floaters are
+  `ACT/365F` (SONIA), which the Bonds vocabulary could not express. EUR/GBP fixed are `ACT/ACT`
+  (was `Actual/Actual`). Comments updated.
+- `backend/tests/test_lgim.py`: new day-count expectations. `BOND_SENIORITY` is asserted against
+  the drop-down, written out by hand, and `COUPON_FREQUENCY` against its four values.
+- `master/spec.md`: §22.18.1 vocabulary table and the drop-down; §22.5 day-count lines.
+
+`COUPON_FREQUENCY`, `BOND_SENIORITY`, `ASSET_CLASS_TYPE` and `ISSUER_SECTOR` needed no change.
+The five seniorities drawn are all on the drop-down. Bonds is untouched, because LGIM overrides
+`DAY_COUNT` in `_lgim_fields`.
+
+**Open:** `BOND_CLASS` (the sample's `CORPORATE` vs our credit grade). Open item 4 (Mixed twins
+without FIGIs) is downgraded to a note: none of the 7 live QA1 deals in the store is Mixed.
+
 ## LGIM build — slices S1–S7 (planned 2026-12-16)
 
 The LGIM tab (spec §22) is built in **seven slices, one fresh chat per slice**. The user opens a
@@ -4134,7 +4423,7 @@ code — never in chat history.
 | S4 | Lookup client + backend wiring | S3 | Done | 2026-12-16 |
 | S5 | Frontend tab | S4 | Done | 2026-12-17 |
 | S6 | Live verification + close-out | S5, **user**: LGIM host + `TRPUser` password in Settings | Done | 2026-12-17 |
-| S7 | Per-stage data (the §22.7 matrix) | S3, **user**: §22.7 research run and reviewed (R10) | Not started | |
+| S7 | Per-stage data (the §22.7 matrix) | S3, **user**: §22.7 research run and reviewed (R10) | Done (live re-check open) | 2026-12-17 |
 
 S1–S6 run in order. S7 is independent of S4–S6: it can run any time after S3, once the user has
 the reviewed research output. If S7 lands after S6, it ends with a short live re-check.

@@ -8,7 +8,7 @@ import { addHistory, getLgimDeals, getLgimRunStatus, getLgimStatuses, lookupLgim
 // They are never written out here. These three lists mirror lgim_engine's pins. A
 // value the engine doesn't know warns and draws, so a drift here can't break a run.
 const CURRENCIES = ['USD', 'GBP', 'EUR']                     // lgim_engine.CCY_CONVENTIONS
-const COUPON_TYPES = ['Fixed', 'Float', 'Prelim', 'Mixed']   // lgim_engine.COUPON_TYPES
+const COUPON_TYPES = ['Fixed', 'Float', 'Mixed']   // lgim_engine.COUPON_TYPES — no Prelim (§22.7)
 const REGISTRATION_TYPES = ['144A', 'Reg S', '144A/Reg S']   // lgim_engine.REGISTRATION_TYPES
 
 const LS_KEY = 'pbi.lgim'
@@ -28,7 +28,11 @@ export default function LgimTab({ config, activeEnvName, prefill, onPrefillConsu
   const [tranches, setTranches] = useState(pfIns.tranches ?? ls.tranches ?? defaults.tranches ?? 2)
   const [status, setStatus] = useState(pfIns.status ?? ls.status ?? defaults.status ?? '')
   const [currency, setCurrency] = useState(pfIns.currency ?? ls.currency ?? defaults.currency ?? '')
-  const [couponType, setCouponType] = useState(pfIns.coupon_type ?? ls.coupon_type ?? defaults.coupon_type ?? '')
+  // A Prelim saved before S7 (localStorage, a history re-run) falls back to random.
+  const [couponType, setCouponType] = useState(() => {
+    const saved = pfIns.coupon_type ?? ls.coupon_type ?? defaults.coupon_type ?? ''
+    return COUPON_TYPES.includes(saved) ? saved : ''
+  })
   const [registration, setRegistration] = useState(
     pfIns.registration_type ?? ls.registration_type ?? defaults.registration_type ?? '')
   const [insertDry, setInsertDry] = useState(pfIns.dry_run ?? ls.insert_dry_run ?? false)

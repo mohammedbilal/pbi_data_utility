@@ -4549,9 +4549,9 @@ in dry-run, then live.
 
 > **Status (2026-12-17): built and live-verified** — slices S1–S6 (`master/implementation.md`,
 > *"LGIM build — slices S1–S7"*); the live record is §22.17. One live NACK was found and fixed:
-> an absent number/date must be `null`, never `""` (§22.5.5, §22.17). **Still to come:** S7, the
-> §22.7 per-stage matrix (R10). Until it lands, an insert at any status populates every field
-> and an update changes only `TRANCHE_STATUS`.
+> an absent number/date must be `null`, never `""` (§22.5.5, §22.17). **S7 built (2026-12-17):**
+> the §22.7 per-stage matrix — what is sent at a status is a view of the complete tranche, so
+> fields arrive and levels tighten as the deal moves. Its live re-check is still to run (§22.7).
 >
 > *Originally (2026-12-16):* specified, with four rounds of questions answered the same day
 > (§22.12–§22.15). §22.16 sets the build order.
@@ -4955,8 +4955,8 @@ sheet marks *not needed on the UI*. The 22 `DER_*` fields are not sent (S3, §22
 
 | Field | Format |
 |---|---|
-| `DAY_COUNT` | as Bonds: `Actual/Actual`, `ACT/360`, `30/360`, not the Bloomberg code |
-| `COUPON_TYPE` | as Bonds: `Fixed` / `Float` / `Prelim` (§5.2.1) |
+| `DAY_COUNT` | standard codes `ACT/ACT`, `ACT/360`, `ACT/365F`, `30/360` (free text — §22.18.1; was Bonds' `Actual/Actual` until 2026-12-17) |
+| `COUPON_TYPE` | as Bonds: `Fixed` / `Float` (§5.2.1). No `Prelim` — removed in S7 (§22.7) |
 | `REGISTRATION_TYPE` | as Bonds: `Reg S` / `144A` / `144A/Reg S` |
 | `EXCH_NAMES` | as Bonds: one string from its pool |
 | `ASSET_CLASS_TYPE` | as Bonds: `Corporate` |
@@ -5066,9 +5066,9 @@ two consistency rules just above are now implemented as stated.
   - `ISSUER_SECTOR`: the BICS L1 name.
   - `EMERGING_MKT_IND`: `FALSE`.
   - `BOND_CLASS`: from the tranche rating.
-  - `DAY_COUNT`: by coupon type and currency. USD/EUR floaters are `ACT/360`, GBP floaters
-    `Actual/Actual` (SONIA is ACT/365F, which Bonds' three values can't express), USD fixed
-    `30/360`, EUR/GBP fixed `Actual/Actual`.
+  - `DAY_COUNT`: by coupon type and currency, as the standard codes (free text, §22.18.1).
+    USD/EUR floaters are `ACT/360`, GBP floaters `ACT/365F` (SONIA), USD fixed `30/360`,
+    EUR/GBP fixed `ACT/ACT`.
   - `MINIMUM_PIECE` / `_INCREMENT`: one pair, piece ≥ increment.
   - `IPTS` / `CURRENT_LEVEL`: from the spread ladder below.
   - `SEC_*_FIGI`: redrawn to the pattern.
@@ -5094,11 +5094,10 @@ two consistency rules just above are now implemented as stated.
   - `BENCHMARK_FOR_PRICING` = a govt bond near the maturity (`"T 4 1/4 11/15/34"`), or the reset
     index on a floater.
   - `IPTS` therefore leaves Bonds' yield-range form (`3.25%-3.50%`), matching the workbook sample.
-- **Prelim carries no pricing** (§5.2.1). `IPTS`, `GUIDANCE`, `REVISED_GUIDANCE`,
-  `FINAL_GUIDANCE`, `CURRENT_LEVEL` and `COUPON` are sent as **empty strings**, so the keys stay
-  and the shape is unchanged. `SECURITY_DES` prints `0` for the coupon. Everything else is as
-  Fixed, including the `CALC_TYP` pair (S1) and `BENCHMARK_FOR_PRICING`, since the govt bond a
-  deal prices off is named before pricing.
+- ~~**Prelim carries no pricing**~~ — **removed in S7 (2026-12-17):** LGIM sends no `Prelim`
+  coupon type, because the LGIM app rejects it (user, §22.7). A pinned `Prelim` warns and draws,
+  like any unsupported value. The "no pricing yet" shape it stood for is now what the early
+  statuses send (§22.7).
 - **Ratings.** The tranche rating is the issuer's, notched by `BOND_SENIORITY` (`Secured` −1,
   senior 0, `Senior Non-Preferred` +1, `Junior Subordinated` +3) and clamped to `ratings.csv`. It
   sets `RTG_MOODY` / `RTG_SP` / `RTG_FITCH` together, and `BOND_CLASS` (investment grade down to
@@ -5117,13 +5116,13 @@ two consistency rules just above are now implemented as stated.
 - **An absent number or date is `null`, never `""` (S6 rule).** It applies to every field the
   server parses: the dates, `COUPON`, `AMT_OUTSTANDING`, `MINIMUM_*`, `TOTAL_ISSUED_AMOUNT`.
   Text fields (`IPTS`, the guidance strings, `CURRENT_LEVEL`) may still be `""`, which Bonds has
-  always sent for a Prelim `IPTS`. A Prelim tranche therefore sends `COUPON: null` (not yet live-
-  verified — no Prelim was posted in S6). **This binds S7:** "leave the rest empty" (§22.7) means
-  `null` on a numeric field. `test_lgim.py` asserts it (`NUMERIC` / `NULLABLE`).
+  always sent for a Prelim `IPTS`. **Applied in S7:** a field not yet known at a status (§22.7) is
+  `null` if it is a number (`COUPON`, `AMT_OUTSTANDING`) and `""` if it is text — neither yet
+  live-verified on a staged record. `test_lgim.py` asserts it (`NUMERIC` / `NULLABLE`).
 - **Dates are UTC midnight**: the settle, and so maturity, first coupon, first call and
   `EXPECTED_PRICING_DATE` (the insert date, T3).
 - **Small derived values:**
-  - `AMT_OUTSTANDING` = `TOTAL_ISSUED_AMOUNT`.
+  - `AMT_OUTSTANDING` = `TOTAL_ISSUED_AMOUNT` (sent from `GUIDANCE` on, §22.7).
   - `CAPITAL_CONTINGENT_SECURITY` is `TRUE` only for a bank (BICS L2 `1410`) issuing
     `Junior Subordinated`.
   - `INFLATION_LINKED_INDICATOR` is `FALSE`.
@@ -5135,7 +5134,8 @@ two consistency rules just above are now implemented as stated.
   - `tranches` is 1–30, default 1.
   - `status`: one of the 13, any case; blank draws.
   - `currency`: `USD`/`GBP`/`EUR`; blank draws.
-  - `coupon_type`: `Fixed`/`Float`/`Prelim`/`Mixed`; blank draws one per deal.
+  - `coupon_type`: `Fixed`/`Float`/`Mixed`; blank draws one per deal. (`Prelim` removed in
+    S7 — it warns and draws.)
   - `registration_type` is **added** (beyond the S2 plan). Blank draws one per deal; pinning lets
     the test run every registration shape, the way Munis' `roadshow` does.
   - `dry_run`.
@@ -5282,8 +5282,8 @@ the engine copies them across. `BICS_L1_FROM` (`industry`/`hint`/`drawn`) and `S
   `ISSUER_RATING` (`Moody's/S&P/Fitch`, the Bonds format) and `RTG_MDY_ISSUER`, which is its
   Moody's part (§22.5.5). Tranche ratings are S2's: they notch off `ratings.csv`.
 - **`CALC_TYP` pairs** are the workbook's sample codes. Fixed uses `1` *STREET CONVENTION* (weight 3)
-  and `13` *STREET CONV FIXED* (weight 1). Float uses `21` *FLOAT RATE NOTE*. **Prelim reads the
-  Fixed rows**, being a fixed coupon not yet set. **`REFIX_FREQ`** is `4` *QUARTERLY* (6),
+  and `13` *STREET CONV FIXED* (weight 1). Float uses `21` *FLOAT RATE NOTE*. (The `Prelim`
+  rows are still in the file but unused since S7.) **`REFIX_FREQ`** is `4` *QUARTERLY* (6),
   `12` *MONTHLY* (2), `2` *SEMI-ANNUAL* (1) and `1` *ANNUAL* (1). All are Corp-applicable.
 - **Randomness** is a SHA-256 of a fixed seed plus the issuer key, not `random`, so output is
   byte-stable across Python versions. It is not stable under a change of *input*. Drawn-L1
@@ -5298,12 +5298,84 @@ the engine copies them across. `BICS_L1_FROM` (`industry`/`hint`/`drawn`) and `S
 `issuers.csv`, drawn **once per deal** and **never re-drawn on an update**: name, ticker, the
 country fields, the BICS / Classification / NACE chains, `ID_BB_COMPANY` and the issuer rating.
 
-### 22.7 Which data arrives at which status — not yet known
+### 22.7 Which data arrives at which status — **Decided** (S7, 2026-12-17)
 
-The status table says *when* a tranche moves, not *what data* it carries at each stage. The prompt
-below is for an external LLM. It was revised after round 2: BICS L3/L4 and
-`EXPECTED_PRICING_DATE` are back in, and it states the within-stage order the user confirmed. Its
-answer is to be **reviewed by the user** before any of it becomes a rule here.
+The status table says *when* a tranche moves, not *what data* it carries at each stage. R10 — the
+research prompt below — was run, and its answer is `master/deep-research-report.md`. The user
+reviewed it on 2026-12-17 and agreed the matrix here. The report was taken as a **synthetic-data
+policy**, not a Bloomberg specification: it marks most timing rows Medium/Low itself.
+
+#### 22.7.1 Mechanism
+
+- **The insert builds the complete tranche**: every value, as if the deal had priced, the same
+  §22.5 / §22.6 rules as before. **The store keeps that complete tranche** (§22.8).
+- **What is sent is a view of it at the status it carries** (`lgim_engine.stage_payload`). A field
+  not yet known is `null` if it is a number and `""` if it is text (the S6 rule, §22.5.5).
+- **Decision 1a — the record depends only on the status.** An update to a status is identical to an
+  insert at it. A skipped stage still carries its fields: `NEW DEAL → LAUNCH` sends the guidance
+  strings. (The report advised the opposite — don't fill skipped stages. Declined, for one rule
+  that is easy to test.)
+- **Decision 2 — a re-sent status re-sends the same values.** No second tightening.
+- An update stores the complete tranche with only `TRANCHE_STATUS` changed. **Issuer-level values
+  therefore never change**, which replaces S3's "only `TRANCHE_STATUS` changes" assertion.
+- A deal stored before S7 holds a complete payload already, so it stages without migration.
+
+#### 22.7.2 The matrix
+
+Position is the §22.2 `STATUS_TABLE` position. `IPT` / `NEW DEAL` and `FINAL GUIDANCE` / `FINAL SPREAD`
+share one, so they send the same record apart from the status itself.
+
+| From | Fields that start being sent |
+|---|---|
+| `MANDATE` (every status) | Everything not listed below: every issuer-level field, the structural tranche fields, the identifiers, `MATURITY_DATE`, `FIRST_CALL_DATE`, `BENCHMARK_FOR_PRICING`, `EXPECTED_PRICING_DATE`, and all Bonds-half fields (`TOTAL_ISSUED_AMOUNT`, dates, `COUPON_FREQUENCY`, `BOOKRUNNERS`, …) |
+| `IPT` / `NEW DEAL` | `IPTS`, `RTG_MOODY`, `RTG_SP`, `RTG_FITCH`, `EXCH_NAMES` |
+| `GUIDANCE` | `GUIDANCE`, `AMT_OUTSTANDING` (decision 3) |
+| `REVISED GUIDANCE` | `REVISED_GUIDANCE` |
+| `FINAL GUIDANCE` / `FINAL SPREAD` | `FINAL_GUIDANCE` |
+| `FINAL TERMS` | `COUPON`; the coupon appears in `SECURITY_DES` |
+
+Two fields **change** rather than appear:
+
+- **`CURRENT_LEVEL`** is the latest level communicated: `""` at `MANDATE`; at `TALK`, IPT + 20 bp
+  (`T+235 area`); at `REVISED TALK`, IPT + 10 bp; then `IPTS`, `GUIDANCE`, `REVISED_GUIDANCE`; from
+  `FINAL GUIDANCE` on, the final level. The talk offsets are **fixed**, not drawn, so they are
+  derived from the stored `IPTS` and need nothing new in the store.
+- **`SECURITY_DES`** prints the coupon as `0` until `FINAL TERMS` on a Fixed tranche
+  (`NSTR 0 12/31/33` → `NSTR 6 12/31/33`). A floater's description has no coupon and never changes.
+
+Example (one Fixed USD tranche): IPTS `T+215 area` → GUIDANCE `T+195 (+/-5)` → REVISED `T+185 (+/-2)`
+→ FINAL `T+180`, coupon `6` from `FINAL TERMS`.
+
+#### 22.7.3 Where the agreed matrix departs from the report (user-approved)
+
+| Field | Report | Agreed | Why |
+|---|---|---|---|
+| BICS L3/L4 | Blank on a bond record (High) | Sent from the Equity tree at every status | S4 / R7: the client asked for them |
+| `EXPECTED_PRICING_DATE` | Preliminary, moves if postponed | The insert date, never changed | S7 / T3, decided twice |
+| `CURRENT_TBOOK_SIZE` | Grows while the book is open | Not sent | Paused (Q7) |
+| `CLASSIFICATION_LEVEL_*` | Low confidence on taxonomy | Sent at every status, from S1's mappings | Already agreed |
+| `FIGI` / `ISIN` / `CUSIP` | From IPT | From `MANDATE` | `ISSUANCE_DATA_KEY` and the §22.4 lookup depend on the FIGI |
+| `MATURITY_DATE`, `FIRST_CALL_DATE` | Tenor only before IPT | From `MANDATE` | The Bonds half derives its dates and `SECURITY_DES` from them |
+| `BENCHMARK_FOR_PRICING` | Preliminary before guidance | Fixed from `MANDATE` | The report gives no preliminary value to send |
+| Issue ratings | Expected, then final | Final form from IPT, no `(EXP)` | The report can't say whether Bloomberg carries the suffix |
+| `AMT_OUTSTANDING` | Only from `PRICED` | From `GUIDANCE` | User decision 3 |
+| Skipped stages | Not filled in | Filled in | User decision 1a |
+
+#### 22.7.4 Prelim removed
+
+The user (2026-12-17): *"Don't add prelim coupon type, our app rejects those."* LGIM's
+`coupon_type` is `Fixed` / `Float` / `Mixed`; a pinned `Prelim` warns and draws, and the tab no longer
+offers it. Updating a deal stored as Prelim before S7 warns that the app will reject it, and sends
+anyway (never blocks, R5).
+
+#### 22.7.5 Open — live re-check
+
+None of the staged shapes has been posted live: `COUPON: null` and `AMT_OUTSTANDING: null` on a Fixed
+/ Float tranche, `""` ratings and `EXCH_NAMES`, a `0`-coupon `SECURITY_DES`. If the handler NACKs
+one, the S6 rule says how to read it (`For input string: ""` → a `""` on a parsed field). Re-run
+S6 steps 1–4 live: an insert at `MANDATE`, updates through to `PRICED`, and the lookup.
+
+The research prompt as it was run:
 
 <details>
 <summary>Research prompt (revised 2026-12-16, after round 2)</summary>
@@ -5436,8 +5508,9 @@ AMT_OUTSTANDING; BICS_LEVEL_1_SECTOR_NAME / _CODE; BICS_LEVEL_2_INDUSTRY_GROUP_N
   Only the newest **200 dry-run deals** are kept. Live deals are never pruned, because dropping
   one would make a deal on the platform impossible to update.
 - **Update.** `store_id` and `target_status` (any case) apply one status to **every tranche**. Each
-  tranche's stored payload is re-sent with only `TRANCHE_STATUS` changed (until S7), so
-  `ISSUANCE_DATA_KEY` and every other value are byte-identical. The store is updated per tranche
+  tranche's stored **complete** payload takes the new `TRANCHE_STATUS` — nothing else in it
+  changes, so `ISSUANCE_DATA_KEY` and every issuer-level value are byte-identical — and what is
+  sent is its §22.7 stage view (S7). The store is updated per tranche
   after its ACK.
 - **Refused before anything is sent:**
   - an unknown `store_id`;
@@ -5585,7 +5658,7 @@ environment, so deals from another environment are not offered. Passwords stay o
 | R7 | Exclusions | **Drop only the Equity fields; keep and populate the rest.** `EXPECTED_PRICING_DATE` kept, populated with the date of the insert/update → S7 |
 | R8 | Issuer pool | **Filter** the existing list. Use `master/US_UK_Listed_Companies.csv`. As many as possible |
 | R9 | Value formats of new fields | **Payload keys are the Genesis DB names** (`master/Genesis and BBG Field mapping.xlsx`). Booleans `TRUE/FALSE`, dates epoch ms |
-| R10 | Research prompt | Not yet run → §22.7 |
+| R10 | Research prompt | **Run and reviewed** (2026-12-17) — `master/deep-research-report.md`; the agreed matrix is §22.7 |
 
 ### 22.14 Questions and answers — round 3 (2026-12-16)
 
@@ -5612,15 +5685,16 @@ The user accepted all four proposed answers.
 | T3 | Which date is `EXPECTED_PRICING_DATE` | **The insert date**, UTC-midnight epoch ms, unchanged on updates |
 | T4 | Do the reverse moves inside a shared position warn? | **No** (§22.2) |
 
-**Still to do (not a question):** R10, the §22.7 research run, reviewed by the user.
+~~**Still to do (not a question):** R10, the §22.7 research run, reviewed by the user.~~ Done
+2026-12-17 (§22.7).
 
 ### 22.16 Build gating
 
 | Part | Status |
 |---|---|
 | Reference data | **Unblocked** |
-| Insert payload (engine) | **Unblocked** for every field's shape and value rules. R10 decides which fields are populated when an insert starts at a later status; until then, an insert populates every field |
-| Deal store, update path, lookup | **Unblocked**. R10 decides what values change from stage to stage |
+| Insert payload (engine) | **Built** (S2, S7). Which fields an insert at a later status carries: §22.7 |
+| Deal store, update path, lookup | **Built** (S3, S4, S7). What changes from stage to stage: §22.7 |
 | Config, tab shell | **Unblocked**; follow the §22.8–§22.10 proposals |
 
 ### 22.17 Live verification (S6, 2026-12-17)
@@ -5659,3 +5733,211 @@ lookup's stage agrees with the last status sent.
   Prelim (`COUPON: null`), `Reg S` alone, EUR/GBP.
 - An ACK validates names and types, not values (CLAUDE.md, ABS) — so this is not evidence that
   every vocabulary value is legal.
+- **Superseded by §22.18:** every S6 post went to the Bonds feed handler, which ACKed the 33
+  LGIM-only fields and **dropped them**. The ACKs above are true; the stored LGIM data was not.
+
+### 22.18 The LGIM event — `EVENT_CREATE_NEW_ISSUANCE_DATA` (2026-12-17)
+
+**Root cause of "the new fields are empty".** S2–S7 posted to `/gwf//event_new_issuance_data`, the
+Bonds feed handler. It accepts any key and keeps only those it has columns for, so all 33 LGIM-only
+fields (§22.5.2 *App = New*) were ACKed and dropped. Nothing in S6 caught this, because an ACK was
+taken as proof of storage. The fields LGIM needs exist only on the platform's own event.
+
+**The event** (dev, 2026-12-17): `POST {host}/gwf//EVENT_CREATE_NEW_ISSUANCE_DATA`, with
+`MESSAGE_TYPE: EVENT_CREATE_NEW_ISSUANCE_DATA` and `SERVICE_NAME: ISSUANCE_EVENT_HANDLER`. Its schema
+is generated from the Kotlin `CreateNewIssuanceDataParams` and is **closed**: an undefined property
+NACKs, naming the property. JSON keys are the camelCase names in UPPER_SNAKE, as on the Loans and ABS
+create events.
+
+**Live NACK (user, hand-built payload, 2026-12-17)** gave the whole contract in one reply (the
+validator reports every error):
+
+- **Types.** `IS_PERPETUAL`, `ERISA`, `CAPITAL_CONTINGENT_SECURITY` and `INFLATION_LINKED_INDICATOR`
+  are **strings**: `"true"` / `"false"`, never JSON booleans. `MATURITY_DATE`,
+  `TRANCHE_SETTLEMENT_DATE` and `EXPECTED_PRICING_DATE` are **integers** (epoch ms), never strings.
+- **Undefined (26):** `DATASOURCE_ID`, `ISSUANCE_DATA_KEY`, `PRELIMINARY_SECURITY_TENOR`,
+  `CURRENCY_CODE`, `ISSUER_RATING`, `COUNTRY_OF_ISSUE`, `FIRST_COUPON_DATE`, `REGISTRATION_TYPE`,
+  the `SEC_*` bundle, `RTG_MDY_ISSUER`, `ID_BB_COMPANY`, `RTG_MOODY` / `RTG_SP` / `RTG_FITCH`,
+  `SECURITY_DES`, `CALL_INDICATOR`, `IS_144A`, `IS_REG_S`, `SEC_REGISTERED_SECURITY`, `REG_RIGHTS`,
+  and the flat `FIGI` / `ISIN` / `CUSIP`.
+- **Accepted:** everything else, including every BICS / Classification / NACE / country field,
+  numeric `MINIMUM_*` / `TOTAL_ISSUED_AMOUNT` / `AMT_OUTSTANDING`, `COUPON: null` and
+  `FIRST_CALL_DATE: null`.
+
+**How the engine sends it.** The store and the §22.7 staging keep the internal shape.
+`lgim_engine.to_wire` converts each staged record at send time from an **allow-list**
+(`WIRE_FIELDS`), so a key outside the schema cannot be sent:
+
+| Internal | Wire | Type |
+|---|---|---|
+| `RTG_MOODY` / `RTG_SP` / `RTG_FITCH` | `TRANCHE_MOODYS` / `TRANCHE_SP` / `TRANCHE_FITCH` | string |
+| `ISSUER_RATING` `A2/A/A` | `ISSUER_MOODYS` / `ISSUER_SP` / `ISSUER_FITCH` | string |
+| `PRELIMINARY_SECURITY_TENOR` | `TENOR` | string |
+| `FIRST_COUPON_DATE` | `FIRST_COUPON_DT` | integer |
+| dates | same names | integer epoch ms, or null |
+| `MINIMUM_*`, `AMT_OUTSTANDING`, `COUPON`, `TOTAL_ISSUED_AMOUNT` | same | number, or null |
+| `EMERGING_MKT_IND`, `IS_ROADSHOW` | same | JSON boolean |
+| the four string flags above | same | `"true"` / `"false"` |
+
+The renames come from the data class, not from a NACK. A wrong one will NACK by name.
+**Not sent:** the 26 undefined keys. `ICB_*` stays unsent (R7; no ICB reference data).
+
+#### 22.18.1 The dev's contract (2026-12-17)
+
+The dev then supplied a full insert payload, an update payload, and the rules that NACK. They
+**answer open items 1 and 3** and settle the wire shape. The payload is `{"DETAILS": {…}}` with
+`SECURITIES` a list **inside** `DETAILS`. The engine still wraps it in
+`MESSAGE_TYPE` / `SERVICE_NAME`, as the Loans and ABS create events are sent, and adds the
+constant `SOURCE_REF: 12345` header those events carry.
+
+**The dev's NACK rules, and how the engine meets each:**
+
+| Rule | Engine |
+|---|---|
+| `ISSUER_TICKER`, `ISSUER_NAME` always required | always set (the issuer row and the minter) |
+| Non-roadshow: `TRANCHE_CURRENCY` + (`TENOR` or `MATURITY_DATE`) unless `IS_PERPETUAL` `"true"` | all three are always sent; `IS_ROADSHOW` is always `false` (Bonds' value) |
+| Roadshow: non-blank `MANDATE_TEXT` | `MANDATE_TEXT` is always sent, non-blank, so a roadshow could never NACK on it |
+| `ISIN` exactly 12, `CUSIP` exactly 9 | Bonds' generators give 12 / 9. `test_lgim` asserts both on every security |
+| `SECURITY_STATUS` `ACTIVE` / `INACTIVE` | `ACTIVE` |
+| `INVESTOR_STATUS` never `AUTOCLOSED` | `OPEN`, then `CLOSED` once the book closes (LAUNCH on) |
+| `TRANCHE_STATUS` one of *Investor Call, Talk, Announced, Update, Final Terms, Allocated, Pricing, Cancelled*; `BOOK_STATUS` ignored | sent as §22.2's normalised **deal status** (`WIRE_STATUS`); `BOOK_STATUS` not sent |
+| String flags: `IS_PERPETUAL`, `IS_ESG`, `ERISA`, `CAPITAL_CONTINGENT_SECURITY`, `INFLATION_LINKED_INDICATOR`; every other flag a JSON boolean | `_FLAG` vs `_BOOL` in `WIRE_FIELDS` |
+| `ESG_TYPE` stored only when `IS_ESG` `"true"`; `TOTAL_ISSUED_AFTER_TAP` only when `TAPPED_INDICATOR` | `ESG_TYPE` (a list) is sent only on an ESG deal (~20%). `TAPPED_INDICATOR` is always `false`, because a new issue is not a tap, so `TOTAL_ISSUED_AFTER_TAP` is never sent |
+
+**Status on the wire.** Internally the 13 source statuses stay as they are: the warning rule, the
+§22.7 staging and the store need the position. Only the wire collapses them to the platform's 8.
+So a move **inside** one wire status changes the data sent but not the platform status. Examples
+are GUIDANCE → REVISED GUIDANCE (`Update`) and FINAL TERMS → LAUNCH (`Final Terms`). The
+update logs a line saying so. **The book status is the app's job** (user, 2026-12-17): it sets
+Book Open / Book Closed from the tranche status, so no payload field carries it.
+
+**`SECURITIES`** (`wire_securities`). One entry per registration leg, from the internal `SEC_*`
+bundle:
+
+- `SECURITY_TYPE` `REGS` / `144A` and `REGISTRATION_TYPE` `Reg S` / `144A`.
+- `ISIN` / `CUSIP` / `FIGI` as generated.
+- `REG_RIGHTS` (a boolean) on the 144A leg only. Reg S paper has no registration rights.
+- `REGULATION_SUBCATEGORY` on the Reg S leg only: `Category 1` for a non-US issuer, `Category 2`
+  for a US one. The sample's `Category 1` on a 144A leg is not copied.
+- **`ISSUANCE_SECURITY_ID` is not sent on insert.** The sample shows one, but the platform
+  generates its own (`UUID` + `ISLO1`, §22.4.2) and the S1 decision stands. An **update** sends
+  the platform's id for each security, read off the lookup by FIGI. An id of our own would match
+  nothing.
+
+The flat `FIGI` / `ISIN` / `CUSIP`, `IS_144A`, `IS_REG_S`, `SEC_REGISTERED_SECURITY`,
+`TRANCHE_REG_TYPE` and `SECURITY_DES` are not sent. `SECURITIES` says what they said.
+
+**Insert grouping — item 2 answered** (user, 2026-12-17). Tranches 2…N of an insert carry tranche
+1's `DEAL_ID`, and no `ISSUANCE_KEY`. The insert gets the id from the §22.4 lookup by issuer
+name (`GET /gwf/REQ_DEAL_INFORMATION?REQUEST.ISSUER_NAME=…`), on its own session token, right
+after the first ACK (`_new_deal_id`). The reply is matched to that tranche by its FIGIs. The deal
+may not be listed the instant it is ACKed, so the lookup is retried for about 7.5 s
+(`DEAL_ID_LOOKUP_WAITS`). If it never shows, tranches 2…N are **not sent**, because without the id
+each would become a deal of its own. They are counted as failed, and the error says why. If
+tranche 1 NACKs, the first tranche that ACKs plays its part. A dry run has no lookup, so it shows
+tranches 2…N without the id and says so.
+
+**Update identity — item 1 answered.** An update carries `ISSUANCE_KEY` + `DEAL_ID` in
+`DETAILS`. Only the platform knows them, so a **live** update first runs the §22.4 lookup on its own
+session token (`lookup(..., token=)`, no second login). It matches each stored tranche by
+FIGI, which works again now that FIGIs are sent. Then it sends each tranche under its
+`ISSUANCE_KEY` / `DEAL_ID` and its securities' platform ids. A tranche the lookup cannot match
+is **not sent**: without a key, the message would insert a second tranche. It is logged and
+counted as failed, and its stored status does not move. A failed lookup sends nothing. A **dry
+run** has no lookup, so it shows the payload without identity and says so. `NEVER_SENT` still
+holds for the generated / stored record: identity is added only by `to_wire`.
+
+**The other sample fields (`_lgim_fields`, §22.6 rule: derived, never drawn alone).**
+
+- **Per deal, drawn once:**
+  - `ISSUER_LEI`: 20 characters with valid ISO 7064 check digits, stable per issuer like `ERISA`.
+  - `OUTLOOK_*`: Stable 70 / Positive 15 / Negative 15.
+  - `IS_ESG` (20%) with `ESG_TYPE`, and a matching `USE_OF_PROCEEDS`.
+  - `MANDATE_TEXT`, which names the bookrunners, currency, tenors and seniority.
+  - `DEAL_DOCUMENT`: `EMTN Programme` for Reg S only, else `Indenture`.
+  - `MARKETING_LINK`, `LEAD_MANAGER` (the first bookrunner), `DEAL_CREATED_ON`.
+- **Read off other values:**
+  - `TRADE_DESK` / `RATING_CLASSIFICATION`, from the tranche rating, as `BOND_CLASS` is.
+  - `CORPRED_CLASSIFICATION` `Corporate`.
+  - `ISSUE_EXPECTED_*` = the tranche ratings.
+  - `TRANCHE_ISSUER_BUSINESS_DESCRIPTION` from BICS.
+  - `YEARS_TO_MATURITY`, and `NC_TILL` (null on a bullet).
+  - `TRANCHE_SETTLEMENT_PERIOD` `T+n` in weekdays.
+  - `ISSUE_DT` = the settlement date; `TRANCHE_PRICING_DATE` = the expected pricing date.
+  - `SPREAD` = the final spread in bp; `FINAL_TERMS` = the final level.
+  - `LEVEL_TYPE` `Spread`; `COUPON_INDEX` = the reset index (floaters only).
+- **Pricing:**
+  - A fixed tranche is priced off its coupon at the re-offer yield (base + final spread):
+    `RE_OFFER_PRICE` = `LAUNCH_PRICE`, `ORIGINAL_ISSUE_DISCOUNT` = `max(0, 100 − price)`.
+  - `RE_OFFER_YIELD` = `YIELD_TO_WORST`, sent on fixed tranches only.
+  - A floater prices at 100 and has no yield.
+  - `NIP` is drawn per tranche (−3…10 bp).
+- **Constant:** `IS_CONVERTIBLE`, `PUT_INDICATOR` and `TAPPED_INDICATOR` are `false`.
+
+**Staging (§22.7 matrix, extended).**
+
+- New staged fields, by first status:
+  - IPT: `ANNOUNCEMENT_DT`, `ISSUE_EXPECTED_*`.
+  - FINAL GUIDANCE: `SPREAD`.
+  - FINAL TERMS: `FINAL_TERMS`, `NIP`, `RE_OFFER_*`, `ORIGINAL_ISSUE_DISCOUNT`,
+    `YIELD_TO_WORST`, `TRANCHE_PRICING_DATE`, `ISSUE_DT`.
+  - LAUNCH: `LAUNCH_PRICE`.
+- New evolving fields:
+  - `WILL_NOT_GROW`: `false` until FINAL GUIDANCE.
+  - `INVESTOR_STATUS`: `OPEN` until LAUNCH.
+  - `TRANCHE_NAME`: `TICKER CCY TENOR[ FRN]` before FINAL TERMS, then `TICKER 4.125% 2033` /
+    `TICKER FRN 2033`.
+- A tranche stored before this change lacks the new fields. Staging leaves them out rather than
+  adding them, so such a deal still updates.
+
+**Deliberately not sent, although the sample has them:**
+
+- `ICB_*`: Equity-only, R7.
+- `CURRENT_TBOOK_SIZE`: paused, Q7.
+- `GUARANTORS_*`, `LEV_LOANS_SPONSOR`, `HEDGE_RATIO`: no source data. A guarantor or sponsor
+  would be invented.
+- `TOTAL_ISSUED_AFTER_TAP`: never tapped.
+- `BOOK_STATUS`: ignored by the handler.
+- `REFIX_FREQ` / `RESET_IDX`: the sample shows `"N.A."` on a fixed tranche. They stay
+  floater-only (§22.5.5).
+
+**Value vocabularies** (user, 2026-12-17). The sample spelled six values differently from the
+engine. The user settled five of them:
+
+| Field | Sample | Rule (user) | Engine sends |
+|---|---|---|---|
+| `DAY_COUNT` | `ACT/ACT` | free text, the standard code | `ACT/ACT`, `ACT/360`, `ACT/365F`, `30/360` (changed from `Actual/Actual`) |
+| `COUPON_FREQUENCY` | `ANNUALLY` | free text | `Annual`, `Semi-Annual`, `Quarterly`, `Monthly` (unchanged) |
+| `BOND_SENIORITY` | `SR-UNSECURED` | the drop-down below | 5 of its values, below (unchanged) |
+| `ASSET_CLASS_TYPE` | `Bond` | `Corporate` | `Corporate` (unchanged) |
+| `ISSUER_SECTOR` | `INDUSTRIALS` | free text, as now | the BICS L1 name (unchanged) |
+| `BOND_CLASS` | `CORPORATE` | — not answered | `Investment Grade` / `High Yield` |
+
+The **`BOND_SENIORITY` drop-down**, as given and spelled exactly, `Covered Pfanbriefe`
+included: Additional Tier 1, Additional Tier 2, Asset Backed, Corporate Hybrid, Covered
+Pfanbriefe, ESOP, FRCS, Insurance RT1, Insurance T2/T3, Junior Subordinated, Preferred, Secured,
+Senior Bank, Senior Holdco, Senior Non-Preferred, Senior Preferred, Senior Secured, Senior
+Subordinated, Senior Unsecured, Sub Bank, Sub Holdco, Subordinated, SUKUK, Tier 2, Unsecured.
+
+The engine draws from Bonds' five: Senior Unsecured, Secured, Senior Preferred, Senior
+Non-Preferred and Junior Subordinated. All five are on the list, and `test_lgim` asserts it.
+Drawing from more of the list would need a rating notch per value (`SENIORITY_NOTCH`) and, for
+the capital tiers (Additional Tier 1, Insurance RT1), `CAPITAL_CONTINGENT_SECURITY` to follow.
+Not done.
+
+Stored deals keep the `DAY_COUNT` they were inserted with (`Actual/Actual`). The store holds the
+complete tranche, and an update re-sends it unchanged.
+
+**Open — needs the dev:**
+
+1. ~~Tranche identity on update~~ — answered: `ISSUANCE_KEY` + `DEAL_ID` (above).
+2. ~~Tranche grouping~~ — answered: tranches 2…N carry tranche 1's `DEAL_ID` (above).
+3. ~~`SecurityTypeParams`~~ — answered: the `SECURITIES` shape above.
+4. **Lookup matching** now has FIGIs again. A deal inserted on this event **before** they were
+   sent still falls back to currency + tenor, which cannot tell a Mixed deal's twins apart.
+   Checked 2026-12-17: none of the 7 live QA1 deals in the store is Mixed, so no deal is
+   affected. Kept as a note, not an open item.
+5. ~~Book status~~ — answered: the app derives it from the tranche status.
+6. ~~Value vocabularies~~ — answered for five fields (above). **`BOND_CLASS` is still open:**
+   the sample's `CORPORATE` is an issuer type, while the engine sends the credit grade.
+7. **Not yet ACKed live** with this payload. The first live insert and update are the check.

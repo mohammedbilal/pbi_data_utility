@@ -101,6 +101,11 @@ def parse_response(body: Any) -> Tuple[List[Any], List[Dict[str, Any]]]:
                         "stage": stage_for(deal_st, book_st),
                         "figis": [s.get("FIGI") for s in t.get("SECURITIES") or []
                                   if s.get("FIGI")],
+                        # The platform's own security ids (UUID + "ISLO1", §22.4.2): an
+                        # update must name them to update a security, not add one (§22.18).
+                        "security_ids": {s["FIGI"]: s["ISSUANCE_SECURITY_ID"]
+                                         for s in t.get("SECURITIES") or []
+                                         if s.get("FIGI") and s.get("ISSUANCE_SECURITY_ID")},
                     })
     except (AttributeError, TypeError) as exc:   # a list where an object was expected
         raise LookupFailed(f"Lookup reply has an unexpected shape ({exc})")
@@ -207,9 +212,12 @@ def fetch(env: Dict[str, Any], issuer: str, token: str) -> Any:
 
 
 def lookup(deal: Dict[str, Any], env: Dict[str, Any],
-           fetch_fn: Callable[[Dict[str, Any], str, str], Any] = fetch) -> Dict[str, Any]:
+           fetch_fn: Callable[[Dict[str, Any], str, str], Any] = fetch,
+           token: Optional[str] = None) -> Dict[str, Any]:
     """The platform's view of one stored deal (a ``lgim_store.get_deal`` record).
-    The caller has already checked the deal is live and in this environment."""
+    The caller has already checked the deal is live and in this environment. ``token``
+    is a session the caller already holds (the update engine, §22.18); without one the
+    lookup logs in itself."""
     notes: List[str] = []
     # Configuration gaps are the user's to fix (400); everything after is upstream (502).
     if not str(env.get("host_name") or "").strip():
@@ -223,10 +231,11 @@ def lookup(deal: Dict[str, Any], env: Dict[str, Any],
         normalize_host(env["host_name"])
     except ValueError as exc:
         raise LookupFailed(f"{exc} — fix it in Settings", 400)
-    try:
-        token = _authenticate(env, lambda *_: None)
-    except (RuntimeError, ValueError) as exc:
-        raise LookupFailed(str(exc))
+    if not token:
+        try:
+            token = _authenticate(env, lambda *_: None)
+        except (RuntimeError, ValueError) as exc:
+            raise LookupFailed(str(exc))
     deal_ids, platform = parse_response(fetch_fn(env, deal["issuer"], token))
     pairs, warnings = match(deal["tranches"], platform)
 
@@ -236,12 +245,14 @@ def lookup(deal: Dict[str, Any], env: Dict[str, Any],
         row = {"key": t["key"], "currency": det.get("TRANCHE_CURRENCY"),
                "tenor": det.get("PRELIMINARY_SECURITY_TENOR"),
                "stored_status": t["status"], "stored_stage": STAGE_OF.get(t["status"]),
-               "matched_by": None, "issuance_key": None, "display_name": None,
+               "matched_by": None, "issuance_key": None, "security_ids": {},
+               "display_name": None,
                "deal_id": None, "deal_status": None, "book_status": None, "stage": None}
         if i in pairs:
             j, rule = pairs[i]
             p = platform[j]
             row.update(matched_by=rule, issuance_key=p["issuance_key"],
+                       security_ids=p["security_ids"],
                        display_name=p["display_name"], deal_id=p["deal_id"],
                        deal_status=p["deal_status"], book_status=p["book_status"],
                        stage=p["stage"])

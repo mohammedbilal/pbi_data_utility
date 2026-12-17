@@ -17,6 +17,7 @@ from __future__ import annotations
 import atexit
 import json
 import queue
+import re
 import shutil
 import sys
 import tempfile
@@ -26,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import lgim_store  # noqa: E402
-from engines import lgim_engine  # noqa: E402
+from engines import lgim_engine, lgim_lookup  # noqa: E402
 from engines.lgim_engine import STATUSES, run_lgim, transition_warning  # noqa: E402
 
 TMP = Path(tempfile.mkdtemp(prefix="lgim_update_test_"))
@@ -95,13 +96,58 @@ def store_bytes() -> bytes:
     return lgim_store.STORE_PATH.read_bytes() if lgim_store.STORE_PATH.exists() else b""
 
 
-def only_status_changed(before: dict, after: dict, target: str, sid: str) -> None:
-    b, a = before["DETAILS"], after["DETAILS"]
-    changed = sorted(k for k in set(b) | set(a) if b.get(k) != a.get(k))
-    check(changed in ([], ["TRANCHE_STATUS"]), f"{sid}: update changed {changed}")
-    check(a["TRANCHE_STATUS"] == target, f"{sid}: TRANCHE_STATUS {a['TRANCHE_STATUS']} != {target}")
-    check({k: v for k, v in before.items() if k != "DETAILS"}
-          == {k: v for k, v in after.items() if k != "DETAILS"}, f"{sid}: envelope changed")
+def update_sent(before: dict, sent: dict, target: str, sid: str,
+                identity: dict = None) -> dict:
+    """Replaces S3's "only TRANCHE_STATUS changes" (S7, §22.7). What an update sends is
+    the stage view, at the target, of the stored complete tranche with only its status
+    changed — so issuer-level values cannot move, while the staged fields fill in. A
+    live update also names the platform tranche (``identity``, §22.18).
+    Returns the complete tranche the store should now hold."""
+    expect = json.loads(json.dumps(before))
+    expect["DETAILS"]["TRANCHE_STATUS"] = target
+    want = lgim_engine.WIRE_STATUS[target]
+    check(sent["DETAILS"]["TRANCHE_STATUS"] == want,
+          f"{sid}: TRANCHE_STATUS {sent['DETAILS']['TRANCHE_STATUS']} != {want}")
+    check(sent == lgim_engine.to_wire(lgim_engine.stage_payload(expect), identity),
+          f"{sid}: sent record is not the wire form of the stored tranche's stage view")
+    for k in ("ISSUANCE_KEY", "DEAL_ID"):
+        check(sent["DETAILS"].get(k) == (identity or {}).get(k),
+              f"{sid}: {k} {sent['DETAILS'].get(k)!r}, expected {(identity or {}).get(k)!r}")
+    # Each security named by the platform's id for its FIGI (§22.18), or by none.
+    want_ids = (identity or {}).get("SECURITY_IDS") or {}
+    got_ids = {s["FIGI"]: s.get("ISSUANCE_SECURITY_ID")
+               for s in sent["DETAILS"].get("SECURITIES") or []}
+    check(got_ids and all(got_ids[f] == want_ids.get(f) for f in got_ids),
+          f"{sid}: security ids {got_ids}, expected {want_ids}")
+    return expect
+
+
+def stored_is(after: dict, expect: dict, sid: str) -> None:
+    """The store keeps the complete tranche: the one before, with only the status moved."""
+    a, e = after["DETAILS"], expect["DETAILS"]
+    changed = sorted(k for k in set(a) | set(e) if a.get(k) != e.get(k))
+    check(not changed, f"{sid}: stored tranche differs from the complete one in {changed}")
+    check({k: v for k, v in after.items() if k != "DETAILS"}
+          == {k: v for k, v in expect.items() if k != "DETAILS"}, f"{sid}: envelope changed")
+
+
+# The §22.7 staged fields, under both names: the store's (RTG_*) and the wire's
+# (TRANCHE_*, §22.18). Each record carries one set; empties reads whichever is there.
+STAGED = ["IPTS", "RTG_MOODY", "RTG_SP", "RTG_FITCH", "TRANCHE_MOODYS", "TRANCHE_SP",
+          "TRANCHE_FITCH", "EXCH_NAMES", "GUIDANCE", "AMT_OUTSTANDING", "REVISED_GUIDANCE",
+          "FINAL_GUIDANCE", "COUPON", "SPREAD", "ANNOUNCEMENT_DT", "RE_OFFER_PRICE", "NIP",
+          "FINAL_TERMS", "LAUNCH_PRICE"]
+# Set at FINAL TERMS or later (§22.7, §22.18) — still empty after a skip to FINAL GUIDANCE.
+PRICED_LATER = {"COUPON", "RE_OFFER_PRICE", "NIP", "FINAL_TERMS", "LAUNCH_PRICE"}
+
+
+def empties(det: dict) -> set:
+    return {k for k in STAGED if k in det and det[k] in (None, "")}
+
+
+def level_bps(det: dict) -> int:
+    m = re.search(r"\+(\d+)", det.get("CURRENT_LEVEL") or "")
+    return int(m[1]) if m else 10 ** 6
 
 
 # ── 1. the warning rule, all 13 x 13 ──────────────────────────────────────────
@@ -172,15 +218,20 @@ def test_update_chain() -> None:
     sid = deals[0]["id"]
     deal = lgim_store.get_deal(sid)
     check(deal["dry_run"] is True, "a dry-run insert must be stored with dry_run: true")
-    check([t["payload"] for t in deal["tranches"]] == ins["payloads"],
-          "stored payloads differ from the dumped ones")
+    check([lgim_engine.to_wire(lgim_engine.stage_payload(t["payload"]))
+           for t in deal["tranches"]] == ins["payloads"],
+          "the dumped payloads are not the wire form of the stored ones' stage view")
+    check(all(not empties(t["payload"]["DETAILS"]) for t in deal["tranches"]),
+          "the store must keep the complete tranche, every staged field filled")
     keys0 = [t["key"] for t in deal["tranches"]]
-    issuer0 = {k: ins["payloads"][0]["DETAILS"][k] for k in ISSUER_KEYS}
+    issuer0 = {k: deal["tranches"][0]["payload"]["DETAILS"][k] for k in ISSUER_KEYS}
 
     # (target, warning expected) — forward, skip, same, backward, shared position.
     chain = [("IPT", False), ("FINAL GUIDANCE", False), ("FINAL GUIDANCE", True),
              ("GUIDANCE", True), ("FINAL SPREAD", False), ("FINAL GUIDANCE", False),
              ("PRICED", False)]
+    sent_at: dict = {"TALK": ins["payloads"]}          # status -> last sent records
+    prev = ins["payloads"]
     for i, (target, warns) in enumerate(chain):
         before = lgim_store.get_deal(sid)
         # Live requested on a dry-run deal: must be forced to dry run (stubs refuse network).
@@ -195,10 +246,38 @@ def test_update_chain() -> None:
         after = lgim_store.get_deal(sid)
         check(len(up["payloads"]) == 3, f"{tag}: {len(up['payloads'])} payloads sent")
         for t_before, sent, t_after in zip(before["tranches"], up["payloads"], after["tranches"]):
-            only_status_changed(t_before["payload"], sent, target, tag)
-            check(t_after["payload"] == sent and t_after["status"] == target,
-                  f"{tag}: store not updated to the sent payload")
+            expect = update_sent(t_before["payload"], sent, target, tag)
+            stored_is(t_after["payload"], expect, tag)
+            check(t_after["status"] == target, f"{tag}: stored tranche status {t_after['status']}")
         check(after["status"] == target, f"{tag}: deal status {after['status']}")
+
+        # §22.7 directions. A forward move only fills fields in and only tightens the level.
+        forward = lgim_engine.POSITION[target] > lgim_engine.POSITION[before["status"]]
+        for p, s in zip(prev, up["payloads"]):
+            pd, sd = p["DETAILS"], s["DETAILS"]
+            if forward:
+                check(empties(sd) <= empties(pd), f"{tag}: a forward move emptied "
+                                                  f"{sorted(empties(sd) - empties(pd))}")
+                check(level_bps(sd) <= level_bps(pd), f"{tag}: CURRENT_LEVEL widened "
+                                                      f"{pd['CURRENT_LEVEL']!r} → {sd['CURRENT_LEVEL']!r}")
+        # Decision 2: a status re-sent carries the same values; decision 1a: the shared
+        # positions differ only in the status they name.
+        same = sent_at.get(target) or sent_at.get(
+            {"FINAL SPREAD": "FINAL GUIDANCE", "FINAL GUIDANCE": "FINAL SPREAD"}.get(target, ""))
+        if same:
+            strip = lambda ps: [{**p, "DETAILS": {k: v for k, v in p["DETAILS"].items()
+                                                  if k != "TRANCHE_STATUS"}} for p in ps]
+            check(strip(same) == strip(up["payloads"]), f"{tag}: values differ from the "
+                                                         f"earlier send at the same position")
+        # Decision 1a: the skip IPT → FINAL GUIDANCE still carries both guidance strings.
+        if target == "FINAL GUIDANCE":
+            for s in up["payloads"]:
+                check(not empties(s["DETAILS"]) - PRICED_LATER,
+                      f"{tag}: skipped-stage fields empty: {sorted(empties(s['DETAILS']))}")
+        if target == "PRICED":
+            check(all(not empties(s["DETAILS"]) for s in up["payloads"]),
+                  f"{tag}: PRICED must carry every staged field")
+        sent_at[target], prev = up["payloads"], up["payloads"]
         check(len(after["status_history"]) == len(before["status_history"]) + 1,
               f"{tag}: one history entry per update run")
 
@@ -232,6 +311,16 @@ def test_environments() -> None:
         check(up["errors"] and up["summary"]["total"] == 0, f"update with {label} should fail")
     check(store_bytes() == snap, "a failed update wrote the store")
 
+    # A deal stored as Prelim before S7 (no longer offered) updates with a warning naming it.
+    old = lgim_store.get_deal(b[0]["id"])["tranches"][0]["payload"]
+    old["DETAILS"]["ISSUANCE_DATA_KEY"] = "BBG:BBGPRELIM0001-F"
+    old["DETAILS"]["COUPON_TYPE"] = "Prelim"
+    pid = lgim_store.create_deal("EnvB", True, old, "pre-s7")
+    up = run({"action": "update", "store_id": pid, "target_status": "PRICED",
+              "env_name": "EnvB", "dry_run": True})
+    check(any("Prelim" in w and "BBG:BBGPRELIM0001-F" in w for w in up["warns"])
+          and up["summary"]["success"] == 1, f"pre-S7 Prelim deal not warned: {up['warns']}")
+
 
 # ── 5. live path against a stub network ───────────────────────────────────────
 
@@ -248,7 +337,7 @@ class _Net:
     issuance POST answers from `script` (True = ACK, False = NACK) in order."""
 
     def __init__(self) -> None:
-        self.script, self.posted, self.auth_calls = [], [], 0
+        self.script, self.posted, self.auth_calls, self.urls = [], [], 0, []
         self.RequestException = Exception
 
     def post(self, url, **kw):
@@ -261,6 +350,7 @@ class _Net:
         class _S:
             def post(self, url, json=None, **kw):
                 net.posted.append(json)
+                net.urls.append(url)
                 ok = net.script.pop(0) if net.script else True
                 return _Resp(200, {"MESSAGE_TYPE": "EVENT_ACK"} if ok else
                              {"MESSAGE_TYPE": "EVENT_NACK", "ERROR": [{"TEXT": "stub NACK"}]})
@@ -271,22 +361,85 @@ LIVE_ENV = {"host_name": "https://lgim.invalid",
             "credentials": {"lgim": {"username": "TRPUser", "password": "x"}}}
 
 
+class _Platform:
+    """Stands in for ``lgim_lookup.fetch``: answers REQ_DEAL_INFORMATION **by issuer
+    name** with that issuer's stored live deal — each tranche under its own ISSUANCE_KEY,
+    carrying the FIGIs it sent — except the indexes in ``drop``, which the platform does
+    not have. ``hide`` answers with no deals at all (a deal not listed yet)."""
+
+    def __init__(self) -> None:
+        self.drop, self.calls, self.fail, self.hide = set(), 0, False, False
+
+    @staticmethod
+    def key(t: dict) -> str:
+        return f"IK-{t['key']}"
+
+    @staticmethod
+    def sec_id(figi: str) -> str:
+        return f"SID-{figi}ISLO1"
+
+    @classmethod
+    def identity(cls, t: dict) -> dict:
+        det = t["payload"]["DETAILS"]
+        return {"ISSUANCE_KEY": cls.key(t), "DEAL_ID": "DEAL-LIVE-1",
+                "SECURITY_IDS": {v: cls.sec_id(v) for k, v in det.items()
+                                 if k.endswith("_FIGI")}}
+
+    def __call__(self, env, issuer, token):
+        self.calls += 1
+        if self.fail:
+            raise lgim_lookup.LookupFailed("Lookup failed (HTTP 503): stub")
+        live = [d for d in lgim_store.list_deals(live_only=True) if d["issuer"] == issuer]
+        if self.hide or not live:
+            return {"REPLY": [{"DEALS": []}]}
+        deal = lgim_store.get_deal(live[0]["id"])
+        tranches = []
+        for i, t in enumerate(deal["tranches"]):
+            if i in self.drop:
+                continue
+            det = t["payload"]["DETAILS"]
+            tranches.append({"ISSUANCE_KEY": self.key(t),
+                             "SECURITIES": [{"FIGI": v, "ISSUANCE_SECURITY_ID": self.sec_id(v)}
+                                            for k, v in det.items() if k.endswith("_FIGI")],
+                             "TRANCHE_DETAILS": {"DEAL_STATUS": "Investor Call",
+                                                 "BOOK_STATUS": "Pending"}})
+        return {"REPLY": [{"DEALS": [{"DEAL_ID": "DEAL-LIVE-1", "ISSUER_NAME": issuer,
+                                      "TRANCHES": tranches}]}]}
+
+
 def test_live_path() -> None:
     real, net = lgim_engine.requests, _Net()
-    lgim_engine.requests = net
+    real_fetch, platform = lgim_lookup.fetch, _Platform()
+    lgim_engine.requests, lgim_lookup.fetch = net, platform
     try:
         # Insert: T2 NACKs, so only T1 and T3 are stored.
         net.script = [True, False, True]
         ins = run({"action": "insert", "env_name": "EnvLive", "tranches": 3, "sleep_ms": 0,
                    "status": "MANDATE"}, LIVE_ENV)
         check(net.auth_calls == 1 and len(net.posted) == 3, "live insert: auth/post counts")
+        # §22.18: LGIM's own event, the doubled slash kept as given.
+        check(set(net.urls) == {"https://lgim.invalid/gwf//EVENT_CREATE_NEW_ISSUANCE_DATA"},
+              f"live insert posted to {set(net.urls)}")
         live = lgim_store.list_deals("EnvLive")
         check(len(live) == 1 and live[0]["dry_run"] is False, "live insert not stored as live")
         if not live:
             return
         sid, deal = live[0]["id"], lgim_store.get_deal(live[0]["id"])
-        sent_keys = [p["DETAILS"]["ISSUANCE_DATA_KEY"] for p in net.posted]
-        check([t["key"] for t in deal["tranches"]] == [sent_keys[0], sent_keys[2]],
+        # §22.18: T1 creates the deal; T2 and T3 go into it under the DEAL_ID read by
+        # issuer name after T1's ACK — one lookup, on the insert's own login.
+        d0 = net.posted[0]["DETAILS"]
+        check("ISSUANCE_KEY" not in d0 and "DEAL_ID" not in d0, "insert T1 must name no deal")
+        check(all(p["DETAILS"].get("DEAL_ID") == "DEAL-LIVE-1" and "ISSUANCE_KEY" not in p["DETAILS"]
+                  for p in net.posted[1:]), "insert T2…T3 must carry T1's DEAL_ID, no ISSUANCE_KEY")
+        check(platform.calls == 1, f"insert: {platform.calls} lookups, expected 1")
+        check(lgim_engine.to_wire(lgim_engine.stage_payload(deal["tranches"][1]["payload"]),
+                                  {"DEAL_ID": "DEAL-LIVE-1"}) == net.posted[2],
+              "insert T3: the posted record is not the wire form of the stored tranche")
+        # The wire has no ISSUANCE_DATA_KEY (§22.18): tranches are told apart by tenor,
+        # which is distinct within a deal unless it is Mixed (this one is not).
+        sent_tenors = [p["DETAILS"]["TENOR"] for p in net.posted]
+        check([t["payload"]["DETAILS"]["PRELIMINARY_SECURITY_TENOR"] for t in deal["tranches"]]
+              == [sent_tenors[0], sent_tenors[2]],
               "a NACKed tranche was stored, or an ACKed one was not")
         check(ins["summary"] == {"type": "summary", "success": 2, "failed": 1, "total": 3},
               f"live insert summary {ins['summary']}")
@@ -295,8 +448,10 @@ def test_live_path() -> None:
         snap, posted = store_bytes(), len(net.posted)
         prev = run({"action": "update", "store_id": sid, "target_status": "TALK",
                     "env_name": "EnvLive", "dry_run": True}, LIVE_ENV)
-        check(len(prev["payloads"]) == 2 and len(net.posted) == posted and net.auth_calls == 1,
-              "preview must dump both tranches and touch no network")
+        check(len(prev["payloads"]) == 2 and len(net.posted) == posted and net.auth_calls == 1
+              and platform.calls == 1, "preview must dump both tranches and touch no network")
+        check(all("ISSUANCE_KEY" not in p["DETAILS"] for p in prev["payloads"]),
+              "a dry-run update has no lookup, so names no platform tranche")
         check(store_bytes() == snap, "a dry-run update of a live deal wrote the store")
 
         # Live update: T2 NACKs — T1 is recorded at the new status, T2 keeps the old one.
@@ -304,11 +459,22 @@ def test_live_path() -> None:
         up = run({"action": "update", "store_id": sid, "target_status": "IPT",
                   "env_name": "EnvLive", "sleep_ms": 0}, LIVE_ENV)
         after = lgim_store.get_deal(sid)
+        check(platform.calls == 2 and net.auth_calls == 2,
+              f"live update: one login, one lookup on its token "
+              f"(auth {net.auth_calls}, lookups {platform.calls})")
         check(after["mixed"] is True, "a partial update must mark the deal mixed")
         check([t["status"] for t in after["tranches"]] == ["IPT", "MANDATE"],
               f"per-tranche store after a partial update: {[t['status'] for t in after['tranches']]}")
-        for before_t, sent in zip(deal["tranches"], net.posted[-2:]):
-            only_status_changed(before_t["payload"], sent, "IPT", "live update")
+        ids = [_Platform.identity(t) for t in deal["tranches"]]
+        for before_t, sent, ident in zip(deal["tranches"], net.posted[-2:], ids):
+            update_sent(before_t["payload"], sent, "IPT", "live update", ident)
+        check(lgim_engine.to_wire(lgim_engine.stage_payload(deal["tranches"][0]["payload"]))
+              == net.posted[0], "live insert: the posted record is not the wire form of the "
+                                "stored tranche's stage view")
+        stored_is(after["tranches"][0]["payload"],
+                  update_sent(deal["tranches"][0]["payload"], net.posted[-2], "IPT", "live T1",
+                              ids[0]),
+                  "live update T1 stored")
         check(up["summary"]["failed"] == 1, "live update summary")
 
         # Mixed [IPT, MANDATE]: TALK sends T1 backward — warn (preview, no network).
@@ -328,6 +494,31 @@ def test_live_path() -> None:
         check([t["status"] for t in healed["tranches"]] == ["IPT", "IPT"] and healed["mixed"] is False,
               "recovery update did not bring both tranches to IPT")
 
+        # §22.18: a tranche the platform does not have is not sent — without an
+        # ISSUANCE_KEY it would insert a second tranche. It counts as failed; the other
+        # goes out under its own key.
+        platform.drop, posted = {1}, len(net.posted)
+        miss = run({"action": "update", "store_id": sid, "target_status": "GUIDANCE",
+                    "env_name": "EnvLive", "sleep_ms": 0}, LIVE_ENV)
+        sent = net.posted[posted:]
+        check(len(sent) == 1 and sent[0]["DETAILS"].get("ISSUANCE_KEY") == ids[0]["ISSUANCE_KEY"],
+              f"unfound tranche: expected only T1 sent, got {len(sent)}")
+        check(miss["summary"] == {"type": "summary", "success": 1, "failed": 1, "total": 2},
+              f"unfound tranche summary {miss['summary']}")
+        check(any(deal["tranches"][1]["key"] in e and "not sent" in e for e in miss["errors"]),
+              f"unfound tranche not named: {miss['errors']}")
+        check([t["status"] for t in lgim_store.get_deal(sid)["tranches"]] == ["GUIDANCE", "IPT"],
+              "the unsent tranche's stored status moved")
+
+        # A failed lookup sends nothing and leaves the store alone.
+        platform.drop, platform.fail = set(), True
+        snap, posted = store_bytes(), len(net.posted)
+        bad = run({"action": "update", "store_id": sid, "target_status": "GUIDANCE",
+                   "env_name": "EnvLive", "sleep_ms": 0}, LIVE_ENV)
+        check(len(net.posted) == posted and store_bytes() == snap
+              and any("ISSUANCE_KEY" in e for e in bad["errors"]) and bad["ended"],
+              f"a failed lookup still sent or stored: {bad['errors']}")
+        platform.fail = False
         # A live run without an environment name is refused before any network call.
         calls = (net.auth_calls, len(net.posted))
         for params in ({"action": "insert"}, {"action": "update", "store_id": sid,
@@ -350,8 +541,24 @@ def test_live_path() -> None:
         tickers, issuers = lgim_store.live_tickers_and_issuers("EnvLive")
         check(issuers == names and lgim_store.live_tickers_and_issuers("EnvA") == (set(), set()),
               "live_tickers_and_issuers must cover live deals of the env only")
+
+        # The new deal never shows on the platform: T1 is sent and stored, T2 is not sent —
+        # without a DEAL_ID it would be a separate deal. Both counted; the error says why.
+        real_waits, lgim_engine.DEAL_ID_LOOKUP_WAITS = lgim_engine.DEAL_ID_LOOKUP_WAITS, (0, 0)
+        platform.hide, posted, calls = True, len(net.posted), platform.calls
+        try:
+            lost = run({"action": "insert", "env_name": "EnvLive", "tranches": 2,
+                        "sleep_ms": 0}, LIVE_ENV)
+        finally:
+            lgim_engine.DEAL_ID_LOOKUP_WAITS, platform.hide = real_waits, False
+        check(len(net.posted) == posted + 1 and platform.calls == calls + 3,
+              f"unlisted deal: {len(net.posted) - posted} posts, {platform.calls - calls} lookups")
+        check(lost["summary"] == {"type": "summary", "success": 1, "failed": 1, "total": 2},
+              f"unlisted deal summary {lost['summary']}")
+        check(any("NOT SENT" in e and "DEAL_ID" in e for e in lost["errors"]),
+              f"unlisted deal: T2 not reported: {lost['errors']}")
     finally:
-        lgim_engine.requests = real
+        lgim_engine.requests, lgim_lookup.fetch = real, real_fetch
 
 
 # ── 6. store failure modes ────────────────────────────────────────────────────
