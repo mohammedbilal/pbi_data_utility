@@ -5446,7 +5446,7 @@ AMT_OUTSTANDING; BICS_LEVEL_1_SECTOR_NAME / _CODE; BICS_LEVEL_2_INDUSTRY_GROUP_N
   environment. That keeps the issuer-name lookup (§22.4) unambiguous. It warns if every issuer is
   taken. Dry-run deals reserve nothing.
 
-### 22.9 UI — `LGIM` tab — **Proposed**
+### 22.9 UI — `LGIM` tab — **Decided** (built in S5, 2026-12-17)
 
 1. **Insert:** number of tranches, starting status (13 values), currency, coupon type, dry-run.
    It uses the usual Run / Stop / live-output pattern.
@@ -5458,6 +5458,51 @@ AMT_OUTSTANDING; BICS_LEVEL_1_SECTOR_NAME / _CODE; BICS_LEVEL_2_INDUSTRY_GROUP_N
    per tranche. The user repeats as wanted.
 
 History (§13), form persistence (§14) and dry-run (§9.1) apply as on every tab.
+
+**Decided — S5 build (2026-12-17).** The code is `frontend/src/tabs/LgimTab.jsx`, plus wrappers in
+`api.js`, the tab entry in `App.jsx`, `TOOL_LABEL.lgim` in `HistoryTab.jsx` and an *LGIM
+credentials* group in `SettingsTab.jsx`.
+
+- **Layout.** `.tab-content` is a two-column grid (372 px | rest). The left column stacks the
+  Insert and Update forms. The right column holds the picked deal's **tranche table**, with
+  **Look up**, above Live output, because the post-lookup table is six columns wide. Both
+  actions share one run state, so there is one Live output.
+- **Nothing in §22.2 is written in JSX.** The status dropdowns are built from `GET /statuses`.
+  The amber warning is `transition_warnings[target]` as served: from `/lookup` once the deal
+  has been looked up, else from `/deals`. Only the three pin lists (currency, coupon type,
+  registration) are copied from `lgim_engine`. A value the engine doesn't know warns and is
+  drawn, so drift there can't break a run.
+- **Insert controls:** tranches (1–30), starting status, currency, coupon type,
+  **registration** and dry run. Every choice but tranches has a blank *random* option, which the
+  engine draws. *Registration is an addition to item 1:* the engine already took
+  `registration_type`, and S6's first step needs `144A/Reg S` pinned.
+- **`ref_dir` is not sent.** `_shared.py` defaults it from `reference_dirs.lgim`, so
+  `params_raw` in history carries no environment-specific path.
+- **Update.** The deal picker lists `/deals`, with the label `issuer · N tr · status [(mixed)] ·
+  dry run|live · id`. **Look up** is disabled for a dry-run deal. On a dry-run deal the dry-run
+  toggle is shown forced on, and the history record says `dry_run: true`, which is what the
+  engine does (§22.8). Publish needs a target.
+- **The store is re-read when a run ends**, and any lookup is dropped as stale. After **Stop**,
+  `useRunState` finishes as soon as the stop is asked for, while the engine may still be
+  recording its tranche. So the tab polls `GET /status/{run_id}` until `done` (30 s cap) before
+  re-reading. It keeps Insert and Publish **disabled** until then: the server counts a
+  `stopping` run as not busy, so a second run could otherwise start beside it.
+- **Lookup replies are sequenced.** A reply for a deal no longer picked, or one from before a
+  run finished, is dropped, including its error and busy state.
+- **Environment mismatch blocks runs.** The header's environment switch saves without waiting,
+  so `/deals` is retried (6 × 300 ms) until its `env` matches the header. If it still disagrees,
+  an amber alert shows and **Insert and Publish are disabled**, since a run would go to the
+  server's environment.
+- **History.** `tool: "lgim"`. The summary is `insert · N tranches · <status> · <ccy> · <coupon>
+  · <reg>[ · dry run]` or `update · <issuer> (<id>) · <from> → <to>[ · warned][ · dry run]`.
+  `params_raw` is the run's params. **Re-run prefills only that action's panel**: an `update`
+  record sets the deal and target, anything else sets the Insert form. It never fires.
+- **Form persistence** (`pbi.lgim`): the Insert fields, the picked deal, the target and both
+  dry-run toggles.
+- **Settings.** The *LGIM credentials* group edits `credentials.lgim`. An `environments.json`
+  seeded before S4 has no such set, so Settings fills in `{TRPUser, ""}` for every environment
+  on load. Typing the password and saving then writes a complete set. A new environment gets
+  the set as well.
 
 ### 22.10 Configuration — **Proposed**
 
@@ -5472,8 +5517,8 @@ environment, so deals from another environment are not offered. Passwords stay o
   in **every** environment of `environments.example.json`. That keeps the shape uniform, like
   `tig_orders`.
 - An `environments.json` seeded earlier does not gain the set, because seeding only runs on first
-  start. Until S5 adds the Settings group, add it to `environments.json` by hand. The engine and
-  the lookup both say so.
+  start. The engine and the lookup both say so. **Since S5 (2026-12-17)** the Settings tab fills
+  in `{TRPUser, ""}` on load, and saving writes it (§22.9).
 - The router assigns `env_name` from the active environment (§22.4.3).
 
 ### 22.11 Findings to carry into the build

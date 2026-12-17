@@ -3935,6 +3935,123 @@ The spec §22.8 *"Writes are atomic"* bullet records this.
 **Files:** `backend/lgim_store.py`, `backend/tests/test_lgim_update.py`, `master/spec.md` (§22.8),
 `master/implementation.md`.
 
+## Changes — 2026-12-17 (S5) — LGIM build slice S5: frontend tab
+
+*A usable **LGIM** tab: insert a deal, then update it a status at a time, with the platform's
+view on demand. No backend code changed. `bonds_engine.py` and the other tabs are untouched,
+except for one line each in `App.jsx` and `HistoryTab.jsx`.*
+
+**Files**
+
+- New: `frontend/src/tabs/LgimTab.jsx`.
+- `frontend/src/api.js`: `getLgimStatuses`, `getLgimDeals`, `lookupLgimDeal` and
+  `getLgimRunStatus`.
+- `frontend/src/App.jsx`: the `lgim` tab, after Munis.
+- `frontend/src/tabs/HistoryTab.jsx`: `TOOL_LABEL.lgim`.
+- `frontend/src/tabs/SettingsTab.jsx`:
+  - the *LGIM credentials* group;
+  - `{TRPUser, ""}` filled in on load for environments that lack it, and given to new ones.
+- `frontend/src/index.css`: a short `LGIM tab` block (`.lgim-col`, `.lgim-picker`,
+  `.lgim-table`). This is outside the review target list but was reviewed with it.
+- `master/spec.md`: §22.9 is now *Decided*, with an *S5 build* block. §22.10's "until S5" note
+  is updated.
+
+**Decisions.** All are recorded in spec §22.9:
+
+- **Layout:** the forms on the left; the tranche table, then Live output, on the right.
+- **Nothing from §22.2 in JSX.** The dropdowns come from `/statuses` and the warning from the
+  served `transition_warnings`.
+- **`ref_dir` is not sent.** `_shared.py` defaults it.
+- **The store is re-read only once the run has ended.** The tab polls `/status`, and blocks runs
+  while it waits.
+- **Lookup replies are sequenced.**
+- **An environment mismatch blocks Insert and Publish.**
+- **Re-run prefills only the recorded action's panel.**
+- **Settings fills in the missing `lgim` set.**
+
+**Deviations from the slice plan**
+
+- **A Registration control on Insert.** It is not in §22.9 item 1, but the engine already
+  accepted `registration_type` (S2), and S6 step 1 needs `144A/Reg S` pinned.
+- **The `index.css` block**, described above.
+
+**Verification**
+
+- `npm run build` passes after the build, after round 1 and after round 2.
+- **Every backend test**, re-run after each round. No backend code changed.
+  - Before review, 8 of 10 passed.
+  - After round 1, 9 of 10 passed.
+  - After round 2, 8 of 10 passed.
+  - The failures are always the pre-existing two: `test_abs_slice2` (`KeyError: 'ASSET_TYPE'`)
+    every time, and `test_munis` (draw-dependent) on two of the three runs.
+- `python -c "import main"` is OK each time.
+- **In the browser** (Chrome DevTools MCP), on a backend serving the built `frontend/dist`, with
+  `PBI_STATE_DIR` pointed at a scratch folder so the real `history.json`, `lgim_deals.json` and
+  `environments.json` were untouched. Header environment `LGIM - QA1`, dry runs only:
+  - The **LGIM** tab sits after Munis, and both status dropdowns list the 13 statuses with stages
+    from `/statuses`.
+  - A **2-tranche `IPT` `144A/Reg S` dry-run insert** gave 2/2. The deal appeared in the Update
+    picker without a manual refresh.
+  - Picked it: two rows at `IPT · stage 3`. **Look up** was disabled, and the dry-run toggle
+    was forced on.
+  - **Forward:** `GUIDANCE` showed no warning and published 2/2. The table refreshed to
+    `GUIDANCE`, and re-selecting `GUIDANCE` then showed the amber *re-send* warning.
+  - **Backward:** `IPT` showed the amber warning *"GUIDANCE → IPT moves backward — it will not
+    work on the app (sent anyway)"*. Publish stayed enabled, the engine logged the same warning,
+    and 2/2 went through.
+  - **History** listed the runs as `LGIM`, with summaries such as `update · SHIELD THERAPEUTICS
+    PLC (059fee03) · GUIDANCE → IPT · warned · dry run`.
+  - **↻ on the `→ GUIDANCE` record** prefilled the deal and `GUIDANCE` (localStorage held
+    `IPT`). Status stayed `idle`, so nothing fired.
+  - **Settings**, on the pre-S4 config, showed `TRPUser` and a blank password. *Save Changes*
+    gave all five environments `credentials.lgim.username = TRPUser`.
+  - **Another header environment** listed no deals, and showed no tranche card.
+  - **Round-1 fixes:**
+    - after a forward publish, the table and picker refreshed through the run-end path;
+    - with the server's `active` changed behind the page, the mismatch alert showed and Insert
+      was disabled.
+  - **Round-2 fix:** `/status` was stubbed in the page to answer `stopping` for 2 s. Insert stayed
+    disabled through 2,050 ms, then re-enabled at 2,366 ms. A real Stop can't be timed in a dry
+    run, because dry runs finish in under a second, so S6 sees it live.
+  - The first insert attempt ran live by mistake: the tool couldn't click the visually hidden
+    toggle. The engine refused it **before auth**, with *"No 'lgim' credential set"*. Nothing
+    was sent. That record shows as `done` 0/0 (see open items).
+  - The only console error is a 404 for `/favicon.ico`. It predates this slice, since
+    `index.html` declares no icon.
+
+**Code review**
+
+- **Round 1** (`high`), 4 findings, all fixed:
+  - **important:** a pending lookup's error and busy state landed on the newly picked deal;
+  - **important:** a lookup reply arriving after a run had finished was shown, and drove the
+    warning;
+  - **important:** after Stop, the store was re-read before the engine finished recording;
+  - **important:** with the server's environment differing from the header's, runs went to the
+    server's environment while History named the header's.
+- **Round 2** (`high`), 1 finding, fixed:
+  - **important:** after Stop, Insert and Publish re-enabled while the old thread was still
+    sending, and the server accepted a second run beside it.
+
+  Step 4 was then re-run, and review stopped per protocol.
+- **Declined:** none.
+
+**Open items**
+
+- **Pre-existing, backend, every tool:**
+  - `run_manager.is_tool_running` treats a `stopping` run as idle, so `/run` accepts a second
+    run while a stopped one drains;
+  - the old thread's `finally: clear_active_run` then removes the new run's marker.
+
+  The LGIM tab now guards against this in the UI. A fix belongs in `run_manager`, not in a slice.
+- **Pre-existing, `useRunState`, every tab:** a run that ends on a fatal error with no failures
+  counted shows and records `done`, not `failed`.
+- **S6:**
+  - exercise Look up and a real **Stop** live;
+  - check that the post-lookup table reads well with real platform values.
+- **Spec §13.3 / §15** still list the old tool set and tab order (Munis and Securitized were
+  never added either). These are left for a docs pass.
+- **Pre-existing, unchanged:** `test_abs_slice2` (`ASSET_TYPE`) and flaky `test_munis`.
+
 ## LGIM build — slices S1–S7 (planned 2026-12-16)
 
 The LGIM tab (spec §22) is built in **seven slices, one fresh chat per slice**. The user opens a
@@ -3953,7 +4070,7 @@ code — never in chat history.
 | S2 | Insert engine (dry run) | S1 | Done | 2026-12-16 |
 | S3 | Deal store + update engine (dry run) | S2 | Done | 2026-12-16 |
 | S4 | Lookup client + backend wiring | S3 | Done | 2026-12-16 |
-| S5 | Frontend tab | S4 | Not started | |
+| S5 | Frontend tab | S4 | Done | 2026-12-17 |
 | S6 | Live verification + close-out | S5, **user**: LGIM host + `TRPUser` password in Settings | Not started | |
 | S7 | Per-stage data (the §22.7 matrix) | S3, **user**: §22.7 research run and reviewed (R10) | Not started | |
 

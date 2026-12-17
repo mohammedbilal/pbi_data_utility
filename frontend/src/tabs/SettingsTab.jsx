@@ -14,6 +14,14 @@ const SECURITIZED_DEFAULTS = {
   securities_per_tranche: [2], currency: '', coupon_type: 'Fixed',
   deal_type: '', delay: 1.0,
 }
+// spec §22.10: LGIM runs as TRPUser. An environments.json seeded before S4 has no
+// credentials.lgim at all, so the form fills it in on load. Saving then writes a
+// complete set, instead of a password with no username.
+const LGIM_CREDENTIALS = { username: 'TRPUser', password: '' }
+const withLgimCredentials = envs => Object.fromEntries(Object.entries(envs).map(([name, e]) =>
+  [name, e?.credentials?.lgim ? e
+    : { ...e, credentials: { ...(e?.credentials || {}), lgim: { ...LGIM_CREDENTIALS } } }]))
+
 const listToText = v => Array.isArray(v) ? v.join(', ') : String(v ?? '')
 const textToList = (text, fallback) => {
   const list = String(text).split(',').map(s => parseInt(s.trim(), 10)).filter(Boolean)
@@ -32,7 +40,7 @@ export default function SettingsTab({ config, refreshConfig, onToast }) {
 
   useEffect(() => {
     if (!config) return
-    setEnvs(config.environments || {})
+    setEnvs(withLgimCredentials(config.environments || {}))
     setRefDirs(config.reference_dirs || {})
     setEmailCfg({ recipient: '', save_copy_dir: '', ...(config.email || {}) })
     setCompareCfg({ ...COMPARE_DEFAULTS, ...(config.compare || {}) })
@@ -71,6 +79,7 @@ export default function SettingsTab({ config, refreshConfig, onToast }) {
           bonds_loans: { username: '', password: '' },
           interest:    { username: '', password: '' },
           tig_orders:  { username: '', password: '' },
+          lgim:        { ...LGIM_CREDENTIALS },
         },
         db: {
           enabled: false, host: '', port: 5432, database: '', schema: 'public',
@@ -234,6 +243,27 @@ export default function SettingsTab({ config, refreshConfig, onToast }) {
                     value={env.credentials?.tig_orders?.password || ''}
                     onChange={e => updateEnvField('credentials.tig_orders.password', e.target.value)} />
                 </div>
+              </div>
+            </div>
+
+            <p className="section-title">LGIM credentials</p>
+            <div className="cred-group">
+              <div className="field-row">
+                <div className="field">
+                  <label>Username</label>
+                  <input type="text"
+                    value={env.credentials?.lgim?.username || ''}
+                    onChange={e => updateEnvField('credentials.lgim.username', e.target.value)} />
+                </div>
+                <div className="field">
+                  <label>Password</label>
+                  <input type="password"
+                    value={env.credentials?.lgim?.password || ''}
+                    onChange={e => updateEnvField('credentials.lgim.password', e.target.value)} />
+                </div>
+              </div>
+              <div className="field-hint">
+                TRPUser, for the LGIM tab's auth, insert, update and lookup (§22.3)
               </div>
             </div>
 

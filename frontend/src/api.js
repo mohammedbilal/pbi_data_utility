@@ -60,6 +60,32 @@ export async function addHistory(record) {
   }))
 }
 
+/* ── LGIM (spec §22.4.3) ───────────────────────────────────────────────────
+   Runs go through startRun('lgim', …) like every tool. These three are plain
+   REST. The warnings they carry are served precomputed, and the tab shows
+   them as they arrive. It never re-implements the §22.2 rule.               */
+
+export async function getLgimStatuses() {
+  return _json(await fetch(`${BASE}/lgim/statuses`))
+}
+
+/* {status: 'running' | 'stopping' | 'done'}. 'done' only once the engine thread
+   has ended, so after a Stop it says when the store has stopped changing. */
+export async function getLgimRunStatus(runId) {
+  return _json(await fetch(`${BASE}/lgim/status/${encodeURIComponent(runId)}`))
+}
+
+/* The deal store, filtered server-side to the active environment: {env, deals}. */
+export async function getLgimDeals() {
+  return _json(await fetch(`${BASE}/lgim/deals`))
+}
+
+/* The platform's view of one live deal. Refusals (400/404/409/502) throw with
+   the server's message in err.detail. */
+export async function lookupLgimDeal(storeId) {
+  return _json(await fetch(`${BASE}/lgim/lookup/${encodeURIComponent(storeId)}`))
+}
+
 /* ── Email Comparison (spec §18.11) ────────────────────────────────────────
    The compare surface is plain REST — no SSE — because a compare pass is a
    single request, not a run. Every call answers with JSON; `POST /fetch` in

@@ -4,6 +4,7 @@ import BondsTab from './tabs/BondsTab.jsx'
 import LoansTab from './tabs/LoansTab.jsx'
 import SecuritizedTab from './tabs/SecuritizedTab.jsx'
 import MunisTab from './tabs/MunisTab.jsx'
+import LgimTab from './tabs/LgimTab.jsx'
 import InterestTab from './tabs/InterestTab.jsx'
 import HistoryTab from './tabs/HistoryTab.jsx'
 import SettingsTab from './tabs/SettingsTab.jsx'
@@ -17,6 +18,7 @@ const TABS = [
   { id: 'loans',      label: 'Loans' },
   { id: 'securitized', label: 'Securitized' },
   { id: 'munis',      label: 'Munis' },
+  { id: 'lgim',       label: 'LGIM' },
   { id: 'interest',   label: 'Interest Capture' },
   { id: 'tig_orders', label: 'TIG Orders' },
   { id: 'csv_upload', label: 'CSV Upload' },
@@ -105,6 +107,9 @@ export default function App() {
         )}
         {activeTab === 'munis' && (
           <MunisTab {...tabProps} prefill={prefillFor('munis')} onPrefillConsumed={consumePrefill} />
+        )}
+        {activeTab === 'lgim' && (
+          <LgimTab {...tabProps} prefill={prefillFor('lgim')} onPrefillConsumed={consumePrefill} />
         )}
         {activeTab === 'interest' && (
           <InterestTab {...tabProps} prefill={prefillFor('interest')} onPrefillConsumed={consumePrefill} />

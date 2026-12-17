@@ -938,3 +938,23 @@ input, select, button, textarea { font-family: var(--font-mono); }
 ::-webkit-scrollbar { width: 7px; height: 7px; }
 ::-webkit-scrollbar-track { background: var(--log-bg); }
 ::-webkit-scrollbar-thumb { background: var(--border-default); border-radius: 4px; }
+
+/* ── LGIM tab (spec §22.9) ──────────────────────────────────── */
+/* Left: the Insert and Update forms, stacked. Right: the picked deal's tranches,
+   then live output, which takes the remaining height. */
+.lgim-col { display: flex; flex-direction: column; gap: 16px; min-height: 0; min-width: 0; }
+.lgim-col.forms { overflow-y: auto; }
+.lgim-col > .card { flex: none; }
+.lgim-col.output > .card:last-child { flex: 1; min-height: 0; }
+.lgim-tranches { max-height: 45%; }
+.lgim-picker { display: flex; gap: 8px; align-items: center; }
+.lgim-picker select { flex: 1; min-width: 0; }
+.lgim-picker .btn { flex: none; }
+.lgim-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 10px; }
+.lgim-table th {
+  text-align: left; padding: 0 10px 7px; font-family: var(--font-mono);
+  font-size: 9.5px; letter-spacing: .09em; text-transform: uppercase;
+  color: var(--text-faint); font-weight: 500;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.lgim-table td { padding: 8px 10px; border-bottom: 1px solid var(--border-subtle); }
