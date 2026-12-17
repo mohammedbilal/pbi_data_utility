@@ -4052,6 +4052,68 @@ except for one line each in `App.jsx` and `HistoryTab.jsx`.*
   never added either). These are left for a docs pass.
 - **Pre-existing, unchanged:** `test_abs_slice2` (`ASSET_TYPE`) and flaky `test_munis`.
 
+## Changes — 2026-12-17 (S6) — LGIM build slice S6: live verification + close-out
+
+The user ran the flow live on `LGIM - QA1` through the tab. The S6 chat read the evidence from
+`lgim_deals.json` (store writes happen only after an ACK), `history.json` and a lookup it ran. The
+full record is **spec §22.17**.
+
+**One live NACK, fixed.** A 2-tranche insert (`9098e289`) ACKed T1 and NACKed T2 with
+`HTTP 200: For input string: ""`. T2 was a bullet bond, and the engine sent
+`FIRST_CALL_DATE: ""`, which the server parses as a number. Diagnosis:
+
+- none of the three ACKed payloads so far had an empty field. All were callable (70% draw), which
+  is why 1-tranche runs never hit it;
+- 200 dry-run tranches of the failing shape: `FIRST_CALL_DATE` was the **only** field ever `""`,
+  on exactly the 60 bullets.
+
+**Files touched**
+
+- `backend/engines/lgim_engine.py` — `_lgim_fields`: a bullet sends `FIRST_CALL_DATE: None`
+  (null). The Prelim branch had the same bug on `COUPON`, which now goes `None` as well. Text
+  fields stay `""`.
+- `backend/tests/test_lgim.py` — two assertions encoded the bug ("every value is a string", "a
+  bullet carries `""`"). They now allow `None` only on `NULLABLE = {FIRST_CALL_DATE, COUPON}`, and
+  a new check fails any `""` on a `NUMERIC` field.
+- `master/spec.md` — §22 status → *built and live-verified*; §22.5.5 call bullet and a new
+  null-not-`""` rule (binds S7); new **§22.17** live record.
+- `CLAUDE.md` — LGIM in *What this is* and the tab list; an **LGIM** bullet under *Architecture &
+  conventions*; a gotcha for `For input string: ""`.
+
+**Live evidence** (spec §22.17): after the fix, `24a24006` (12Y callable + 15Y bullet with
+`FIRST_CALL_DATE: null`) ACKed 2/2, then went through six live updates to `PRICED`. The lookup
+reported `deals_found: 1`, both tranches `matched_by: figi`, one `deal_id`,
+`Pricing`/`Book Closed` = stage 8, and `unmatched_platform_tranches: []`. So re-sending by
+`ISSUANCE_DATA_KEY` updates in place. `dedd69ac` walked every stage-2→8 status, all ACKed.
+
+**Deviations from the S6 plan**
+
+- Inserts started at `REVISED TALK` / `TALK`, not `IPT`. The plan's stage-3 lookup after insert
+  wasn't captured. `ISSUANCE_KEY` was compared across two lookups, not after every step.
+- **Step 5** was first claimed from `REVISED TALK` → `IPT`, which is forward (position 3 → 4,
+  §22.2). The S6 chat corrected that, and the user then ran a real backward move:
+  `24a24006` `PRICED` → `FINAL GUIDANCE`. The amber warning showed, the handler ACKed 2/2, and
+  the lookup still showed stage 8 with the same `ISSUANCE_KEY`s. **The platform ignores a
+  backward status.** Since then the store (`FINAL GUIDANCE`) and the platform (`PRICED`)
+  disagree on that deal, by design (§22.17).
+
+**Verification:** `test_lgim`, `test_lgim_lookup`, `test_lgim_reference` and `test_lgim_update`
+all pass. `email_ingest` 148/0, `label_form` 125/0 and `upload_flow` 106/0 pass, and `abs_slice1`
+passes. `import main` OK. `npm run build` OK. A 480-tranche scan across Fixed/Float/Prelim/Mixed
+found no `""` on any numeric field.
+
+**Code review:** round 1 (`high`, the two code files): no important findings. No round 2, since
+no fixes were made. Declined: none.
+
+**Open items**
+
+- **Not posted live:** floaters (`REFIX_FREQ`, and the §22.5.5 `Quarterly`/`Monthly` frequency
+  question), Prelim (`COUPON: null`), `Reg S` alone, EUR/GBP.
+- **Carried from S5:** a live **Stop**; how the post-lookup table reads with real values.
+- `9098e289` is a 1-tranche stub in the store (T2 never ACKed). Harmless, and it can be ignored.
+- **Pre-existing, unchanged:** `test_abs_slice2` (`ASSET_TYPE`) fails on HEAD; `test_munis` is
+  flaky (1 of 3 runs passed).
+
 ## LGIM build — slices S1–S7 (planned 2026-12-16)
 
 The LGIM tab (spec §22) is built in **seven slices, one fresh chat per slice**. The user opens a
@@ -4071,7 +4133,7 @@ code — never in chat history.
 | S3 | Deal store + update engine (dry run) | S2 | Done | 2026-12-16 |
 | S4 | Lookup client + backend wiring | S3 | Done | 2026-12-16 |
 | S5 | Frontend tab | S4 | Done | 2026-12-17 |
-| S6 | Live verification + close-out | S5, **user**: LGIM host + `TRPUser` password in Settings | Not started | |
+| S6 | Live verification + close-out | S5, **user**: LGIM host + `TRPUser` password in Settings | Done | 2026-12-17 |
 | S7 | Per-stage data (the §22.7 matrix) | S3, **user**: §22.7 research run and reviewed (R10) | Not started | |
 
 S1–S6 run in order. S7 is independent of S4–S6: it can run any time after S3, once the user has

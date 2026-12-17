@@ -4547,10 +4547,14 @@ in dry-run, then live.
 
 ## 22. LGIM Client — Tranche Status Lifecycle (insert, then update)
 
-> **Status (2026-12-16):** specified, with four rounds of questions answered the same day
-> (§22.12–§22.15). Nothing is built. **Buildable:** no question is open. What remains is the
-> §22.7 research run (R10). Its output decides which fields carry values at each status; it does
-> not affect the payload's shape, the reference data or the store. §22.16 sets the build order.
+> **Status (2026-12-17): built and live-verified** — slices S1–S6 (`master/implementation.md`,
+> *"LGIM build — slices S1–S7"*); the live record is §22.17. One live NACK was found and fixed:
+> an absent number/date must be `null`, never `""` (§22.5.5, §22.17). **Still to come:** S7, the
+> §22.7 per-stage matrix (R10). Until it lands, an insert at any status populates every field
+> and an update changes only `TRANCHE_STATUS`.
+>
+> *Originally (2026-12-16):* specified, with four rounds of questions answered the same day
+> (§22.12–§22.15). §22.16 sets the build order.
 > **Decided** = the user's answer; **Fact** = read off a named source file; **Proposed** = not yet
 > agreed (only the §22.8–§22.10 design proposals remain).
 
@@ -5105,8 +5109,17 @@ two consistency rules just above are now implemented as stated.
   `Monthly` are outside the two values Bonds sends, and an ACK would not prove them legal
   (CLAUDE.md). If S6 finds them wrong, keep `REFIX_FREQ` and send a Bonds-vocabulary frequency.
 - **Call.** `CALL_INDICATOR` is `TRUE` on 70% of tranches. `FIRST_CALL_DATE` is a par call 1/3/6
-  months before maturity (tenor ≤ 3 / ≤ 10 / longer). On a bullet it is sent **empty**, so all 64
-  keys are always present. Only the floater pair (`RESET_IDX`, `REFIX_FREQ`) is ever absent.
+  months before maturity (tenor ≤ 3 / ≤ 10 / longer). On a bullet it is sent as **`null`**, so all
+  64 keys are always present. Only the floater pair (`RESET_IDX`, `REFIX_FREQ`) is ever absent.
+  **Changed in S6 (2026-12-17):** it was sent as `""`, and the server — which parses the field as
+  a number — NACKed `For input string: ""` on the first live bullet. `null` ACKed live (§22.17),
+  and is how the platform's own lookup reports "no call date".
+- **An absent number or date is `null`, never `""` (S6 rule).** It applies to every field the
+  server parses: the dates, `COUPON`, `AMT_OUTSTANDING`, `MINIMUM_*`, `TOTAL_ISSUED_AMOUNT`.
+  Text fields (`IPTS`, the guidance strings, `CURRENT_LEVEL`) may still be `""`, which Bonds has
+  always sent for a Prelim `IPTS`. A Prelim tranche therefore sends `COUPON: null` (not yet live-
+  verified — no Prelim was posted in S6). **This binds S7:** "leave the rest empty" (§22.7) means
+  `null` on a numeric field. `test_lgim.py` asserts it (`NUMERIC` / `NULLABLE`).
 - **Dates are UTC midnight**: the settle, and so maturity, first coupon, first call and
   `EXPECTED_PRICING_DATE` (the insert date, T3).
 - **Small derived values:**
@@ -5609,3 +5622,40 @@ The user accepted all four proposed answers.
 | Insert payload (engine) | **Unblocked** for every field's shape and value rules. R10 decides which fields are populated when an insert starts at a later status; until then, an insert populates every field |
 | Deal store, update path, lookup | **Unblocked**. R10 decides what values change from stage to stage |
 | Config, tab shell | **Unblocked**; follow the §22.8–§22.10 proposals |
+
+### 22.17 Live verification (S6, 2026-12-17)
+
+**Host:** environment `LGIM - QA1`, credential set `lgim` (`TRPUser`). Runs were driven by the user
+through the LGIM tab. The evidence is the deal store (`lgim_deals.json`, which records a tranche
+only **after its ACK**), the run history, and the lookup output, read by the S6 chat.
+
+| # | Plan step | What was run | Result |
+|---|---|---|---|
+| 1 | Live insert | `dedd69ac` (1 tranche, `144A/Reg S`, Fixed USD, at `REVISED TALK`); `f20c49f8` (same shape) | ACK |
+| 1b | 2-tranche insert | `9098e289` (`144A`, `TALK`) | **T1 ACK, T2 NACK** `HTTP 200: For input string: ""` — T2 was a bullet, `FIRST_CALL_DATE: ""`. Fixed (§22.5.5) |
+| 1c | 2-tranche insert, after the fix | `24a24006` HUNTING PLC (`144A`, `TALK`): 12Y callable + **15Y bullet, `FIRST_CALL_DATE: null`** | ACK ×2 — `null` is accepted |
+| 3 | Updates, in and across stages | `dedd69ac`: `IPT` → `GUIDANCE` → `REVISED GUIDANCE` → `FINAL GUIDANCE` → `FINAL SPREAD` → `LAUNCH` → `ALLOCATION OUT` → `PRICED`. `24a24006`: `NEW DEAL` → `GUIDANCE` → `FINAL GUIDANCE` → `LAUNCH` → `ALLOCATION OUT` → `PRICED` | every update ACKed, on every tranche |
+| 4 | Look up at `PRICED` | `GET /api/lgim/lookup/24a24006` | `deals_found: 1`; both tranches `matched_by: figi`, one `deal_id` (`DID1797488078239`), `Pricing` / `Book Closed` → **stage 8**; `unmatched_platform_tranches: []`; `warnings: []` |
+| 5 | Backward status | `24a24006`: `PRICED` → `FINAL GUIDANCE` (position 11 → 7). The tab showed the amber warning *"PRICED → FINAL GUIDANCE moves backward — it will not work on the app (sent anyway)"*, and Publish stayed enabled. (`REVISED TALK` → `IPT` on `dedd69ac` is **not** backward — position 3 → 4, §22.2 — and was briefly misread as such during S6.) | handler **ACKs** 2/2. Look up afterwards: both tranches still `Pricing` / `Book Closed`, **stage 8**; same `ISSUANCE_KEY`s, `deals_found: 1`, nothing unmatched. **The platform ignores a backward status**, as the warning says (R5) |
+
+**What it establishes.** The live path (S2's auth + POST, S3's re-send by `ISSUANCE_DATA_KEY`,
+S4's lookup) works end to end. **Updates do not create tranches:** after six live updates the
+platform holds exactly the two tranches inserted, under one deal, each matched to its store
+record by FIGI — so re-sending the insert's `ISSUANCE_DATA_KEY` updates in place (R1). The
+lookup's stage agrees with the last status sent.
+
+**Gaps, recorded rather than claimed:**
+
+- The stage-3 lookup after the insert (plan step 2) was not captured. `ISSUANCE_KEY` was
+  compared across **two** lookups (at `PRICED`, and after the backward update), and it was the
+  same in both, not after every step. The zero-unmatched, one-deal result after the full chain
+  stands in for the rest.
+- **After a backward update the store and the platform disagree.** The store holds what was
+  *sent* (`stored_status: FINAL GUIDANCE`, stage 4), while the platform still holds `PRICED`
+  (stage 8). The lookup shows both, and its `effective_status` is the platform's. This is by
+  design (§22.8: the store records sends), but anyone reading the store alone will be misled.
+- Live coverage is **Fixed, USD, `144A` and `144A/Reg S`** only. Not posted live: floaters
+  (`RESET_IDX`, `REFIX_FREQ`, and the §22.5.5 open question of `Quarterly`/`Monthly` frequency),
+  Prelim (`COUPON: null`), `Reg S` alone, EUR/GBP.
+- An ACK validates names and types, not values (CLAUDE.md, ABS) — so this is not evidence that
+  every vocabulary value is legal.

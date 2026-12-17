@@ -73,6 +73,11 @@ BOOLEANS = ["CAPITAL_CONTINGENT_SECURITY", "ERISA", "INFLATION_LINKED_INDICATOR"
             "IS_REG_S", "CALL_INDICATOR", "IS_PERPETUAL", "SEC_REGISTERED_SECURITY", "REG_RIGHTS"]
 DATES = ["MATURITY_DATE", "FIRST_CALL_DATE", "EXPECTED_PRICING_DATE",
          "TRANCHE_SETTLEMENT_DATE", "FIRST_COUPON_DATE"]
+# Fields the server parses as numbers: "" NACKs `For input string: ""` (live S6). The only
+# keys that may be null — absent, not blank: a bullet's call date, a Prelim's coupon.
+NUMERIC = DATES + ["COUPON", "AMT_OUTSTANDING", "MINIMUM_PIECE", "MINIMUM_INCREMENT",
+                   "TOTAL_ISSUED_AMOUNT"]
+NULLABLE = {"FIRST_CALL_DATE", "COUPON"}
 
 # §22.6: one row, read off, identical on every tranche of the deal.
 ISSUER_COPIED = ([f"BICS_LEVEL_{i}_{n}_{p}" for i, n in ((1, "SECTOR"), (2, "INDUSTRY_GROUP"),
@@ -155,11 +160,16 @@ def assert_tranche(det: dict, shape: dict) -> None:
     check(not bad, f"{sid}: never-sent keys {sorted(bad)}")
 
     # Formats (§22.5.3).
-    check(all(isinstance(v, str) for v in det.values()), f"{sid}: a non-string value")
+    # Strings, except an absent number/date, which is null (live S6 NACK `For input
+    # string: ""` — the server parses these, so "" is never legal on them).
+    check(all(isinstance(v, str) or (v is None and k in NULLABLE) for k, v in det.items()),
+          f"{sid}: a non-string value")
+    blank = sorted(k for k in NUMERIC if det.get(k) == "")
+    check(not blank, f"{sid}: empty string on a numeric/date field {blank}")
     for k in BOOLEANS:
         check(det.get(k, "TRUE") in ("TRUE", "FALSE"), f"{sid}: {k}={det.get(k)!r}")
     for k in DATES:
-        if det.get(k):                                 # FIRST_CALL_DATE is "" on a bullet
+        if det.get(k):                                 # FIRST_CALL_DATE is null on a bullet
             check(det[k].isdigit() and int(det[k]) % 86_400_000 == 0,
                   f"{sid}: {k}={det[k]} is not a UTC-midnight epoch ms")
     # Today — or tomorrow, if the suite crossed UTC midnight while running.
@@ -209,7 +219,7 @@ def assert_tranche(det: dict, shape: dict) -> None:
     if callable_:
         check(int(det["FIRST_CALL_DATE"]) < int(det["MATURITY_DATE"]), f"{sid}: call after maturity")
     else:
-        check(det["FIRST_CALL_DATE"] == "", f"{sid}: bullet carries a FIRST_CALL_DATE")
+        check(det["FIRST_CALL_DATE"] is None, f"{sid}: bullet FIRST_CALL_DATE={det['FIRST_CALL_DATE']!r}")
     check(det["AMT_OUTSTANDING"] == det["TOTAL_ISSUED_AMOUNT"], f"{sid}: AMT_OUTSTANDING")
 
     # Issuer row (§22.6): every copied value, and the country fields.
@@ -228,9 +238,11 @@ def assert_tranche(det: dict, shape: dict) -> None:
     check(det["RTG_MDY_ISSUER"] == det["ISSUER_RATING"].split("/")[0], f"{sid}: RTG_MDY_ISSUER")
 
     if det["COUPON_TYPE"] == "Prelim":
-        # No pricing (§5.2.1): the keys are present and empty; SECURITY_DES prints 0.
-        for k in ("IPTS", "GUIDANCE", "REVISED_GUIDANCE", "FINAL_GUIDANCE", "CURRENT_LEVEL", "COUPON"):
+        # No pricing (§5.2.1): the keys are present and empty (COUPON null, the text
+        # fields ""); SECURITY_DES prints 0.
+        for k in ("IPTS", "GUIDANCE", "REVISED_GUIDANCE", "FINAL_GUIDANCE", "CURRENT_LEVEL"):
             check(det[k] == "", f"{sid}: Prelim carries {k}={det[k]!r}")
+        check(det["COUPON"] is None, f"{sid}: Prelim carries COUPON={det['COUPON']!r}")
         check(det["SECURITY_DES"].split(" ")[1] == "0", f"{sid}: Prelim SECURITY_DES coupon")
         return
     # Talk tightens IPT -> guidance -> revised -> final, one benchmark; level = final.

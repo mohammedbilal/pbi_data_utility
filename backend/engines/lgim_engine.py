@@ -256,9 +256,10 @@ def _plan_coupons(coupon_type: Optional[str], n: int) -> Tuple[List[float], List
 
 def _lgim_fields(det: Dict[str, Any], ref: LgimRef, issuer: Dict[str, str],
                  deal: Dict[str, Any], tenor: float, coupon_type: str,
-                 refix: Optional[str]) -> Dict[str, str]:
+                 refix: Optional[str]) -> Dict[str, Optional[str]]:
     """The 64 LGIM keys for one tranche, plus the Bonds keys LGIM must override so the
-    tranche tells one story. Every value is a string, as in the Bonds payload."""
+    tranche tells one story. Every value is a string, as in the Bonds payload — except an
+    absent number/date, which is None (null), never "" (see FIRST_CALL_DATE)."""
     ccy = det["TRANCHE_CURRENCY"]
     spread_bm, govt, base, reset_idx = CCY_CONVENTIONS[ccy]
     floater = coupon_type == "Float"
@@ -358,14 +359,18 @@ def _lgim_fields(det: Dict[str, Any], ref: LgimRef, issuer: Dict[str, str],
         # Prelim carries no pricing (§5.2.1) — the keys stay, so the shape is the same.
         # BENCHMARK_FOR_PRICING stays: the govt bond a deal prices off is named before
         # pricing, and it is drawn independently of the coupon.
-        for k in ("IPTS", "CURRENT_LEVEL", "GUIDANCE", "REVISED_GUIDANCE", "FINAL_GUIDANCE",
-                  "COUPON"):
+        # Text fields blank to "" (Bonds blanks IPTS the same way, ACKed live); the
+        # numeric COUPON goes null — see FIRST_CALL_DATE below.
+        for k in ("IPTS", "CURRENT_LEVEL", "GUIDANCE", "REVISED_GUIDANCE", "FINAL_GUIDANCE"):
             out[k] = ""
-    # Every key is sent (S2): a bullet carries an empty FIRST_CALL_DATE. Otherwise a par
-    # call 1/3/6 months before maturity, by tenor — the usual IG shape.
+        out["COUPON"] = None
+    # Every key is sent (S2): a bullet carries a null FIRST_CALL_DATE — never "", which the
+    # server parses as a number and NACKs `For input string: ""` (live S6, 2026-12-17). Null
+    # is also how the platform's own lookup reports "no call date". Otherwise a par call
+    # 1/3/6 months before maturity, by tenor — the usual IG shape.
     months = 1 if tenor <= 3 else 3 if tenor <= 10 else 6
     out["FIRST_CALL_DATE"] = (_epoch_ms(maturity - timedelta(days=round(30.4 * months)))
-                              if callable_ else "")
+                              if callable_ else None)
     return out
 
 
